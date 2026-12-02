@@ -336,7 +336,22 @@ function fxColor(name, x, y, ms) {
   }
   return null;
 }
-// p: {text, icon, color, color2, background, fx, bar, graph, line, effect, overlay, push, draw}
+// Where long text is at a moment; the same as scroll_pos in pages.h. `cycle` is one full run in ms.
+const HOLD_MS = 1000, LOOP_GAP = 8;
+function scrollPos(p, w, x0, avail, elapsed, pushing) {
+  if (p.scroll === "loop") {
+    const period = w + LOOP_GAP, offset = elapsed > HOLD_MS ? Math.floor((elapsed - HOLD_MS) / SCROLL_MS) : 0;
+    return x0 - offset % period;
+  }
+  if (p.scroll === "bounce") {
+    const range = w - avail, leg = HOLD_MS + range * SCROLL_MS, at = elapsed % (2 * leg), back = at >= leg, m = back ? at - leg : at;
+    const moved = m > HOLD_MS ? Math.min(range, Math.floor((m - HOLD_MS) / SCROLL_MS)) : 0;
+    return x0 - (back ? range - moved : moved);
+  }
+  const cycle = HOLD_MS + (pushing ? w + x0 : w) * SCROLL_MS + 400, at = elapsed % cycle;  // the preview starts over
+  return x0 - (at > HOLD_MS ? Math.floor((at - HOLD_MS) / SCROLL_MS) : 0);
+}
+// p: {text, icon, color, color2, background, fx, bar, graph, line, effect, overlay, push, draw, scroll, align}
 function drawPage(buf, p, elapsed, store = {}) {
   if (p.fx) for (let i = 0; i < W * H; i++) buf[i] = fxColor(p.fx, i % W, Math.floor(i / W), elapsed);
   else if (p.background) buf.fill(p.background);
@@ -352,12 +367,12 @@ function drawPage(buf, p, elapsed, store = {}) {
     }
   } else if (plain) {
     const w = textWidth(plain), y = p.bar >= 0 ? TEXT_Y - 1 : TEXT_Y;
-    if (w <= avail) printText(buf, x0 + ((avail - w + 1) >> 1), y, p, segs, w, elapsed);
+    if (w <= avail) printText(buf, p.align === "l" ? x0 : p.align === "r" ? W - w : x0 + ((avail - w + 1) >> 1), y, p, segs, w, elapsed);
     else {
-      const pushing = p.push && ic, cycle = ((pushing ? W : avail) + w) * SCROLL_MS;
-      const x = W - Math.floor((elapsed % (cycle + 500)) / SCROLL_MS);
+      const pushing = !!(p.push && ic && !p.scroll), x = scrollPos(p, w, x0, avail, elapsed, pushing);
       printText(buf, x, y, p, segs, w, elapsed);
-      if (pushing && x < ICON_W) iconX = x - ICON_W;
+      if (p.scroll === "loop") printText(buf, x + w + LOOP_GAP, y, p, segs, w, elapsed);
+      if (pushing) iconX = x - ICON_W;
     }
   }
   if (p.bar >= 0) {
@@ -388,15 +403,17 @@ function show(canvas, buf) {
 const screen = () => el("div", { className: "screen" }, el("canvas", { width: W * CELL, height: H * CELL }));
 
 // What the preview of a page shows: typed values where they are fixed, last rendered values for templates.
-const SAMPLE_GRAPH = "12234456677887665443322";
+const SAMPLE_GRAPH = "12234456677887665443322", SAMPLE_BARS = "22033055088066044022011";
 function previewOf(p) {
   const s = p.state || {};
+  const typed = p.uppercase ? p.template.toUpperCase() : p.template;
   return {
-    text: isTemplate(p.template) ? (s.text ?? "") : p.template,
+    scroll: p.scroll, align: p.align,
+    text: isTemplate(p.template) ? (s.text ?? "") : typed,
     icon: isTemplate(p.icon) ? (s.icon || "") : p.icon,
     color: rgb(p.color_template.trim() && s.color ? s.color : p.color),
     bar: p.bar.trim() ? (s.bar >= 0 ? s.bar : 50) : -1,
-    graph: p.graph_entity ? (s.graph || SAMPLE_GRAPH) : "",
+    graph: p.graph_entity ? (s.graph || SAMPLE_GRAPH) : p.bars.trim() ? (s.bars || SAMPLE_BARS) : "",
     effect: p.effect,
     color2: p.color2 ? rgb(p.color2) : null,
     background: p.background ? rgb(p.background) : null,
@@ -423,6 +440,7 @@ function statusText(p) {
   if (!p.enabled) return "Switched off";
   if (s.error) return "Error: " + s.error;
   if (p.graph_entity) return s.graph ? `Graph of the last ${p.graph_hours} h` : "Graph: no data yet (save, then give it a moment)";
+  if (p.bars.trim()) return s.bars ? "Bar chart" : "Bar chart: no numbers yet (save to see it)";
   if (!isTemplate(p.template)) return "";
   if (s.text === undefined) return dirty ? "Save to see the value" : "";
   return s.text === "" ? "Empty right now, so the clock skips this page" : "Now: " + s.text;
@@ -452,7 +470,7 @@ function render() {
     previews.push({ canvas: scr.firstChild, get: () => previewOf(p), indicators: true });
     const move = d => { cfg.pages.splice(i + d, 0, cfg.pages.splice(i, 1)[0]); touch(); render(); };
     const template = text(p, "template", "Text or template, e.g. {{ states('sensor.x', with_unit=True) }}");
-    const more = el("details", { open: !!(p._open || p.bar || p.graph_entity || p.color_template || isTemplate(p.icon) || p.draw || p.overlay || p.fx || p.color2 || p.background || p.push_icon) },
+    const more = el("details", { open: !!(p._open || p.bar || p.graph_entity || p.color_template || isTemplate(p.icon) || p.draw || p.bars || p.scroll || p.align !== "c" || p.uppercase || p.overlay || p.fx || p.color2 || p.background || p.push_icon) },
       el("summary", {}, "More: overlay, animated background, gradient, progress bar, graph, drawing, changing icon and colour"),
       el("div", { className: "fields" },
         el("div", { className: "row" },
@@ -460,6 +478,9 @@ function render() {
           el("label", {}, "Animated background", select(FX_NAMES, p.fx, v => { p.fx = v; touch(); })),
           optionalColor("Gradient to", () => p.color2, v => { p.color2 = v; touch(); }, "#2a7fff"),
           optionalColor("Background", () => p.background, v => { p.background = v; touch(); }, "#000030"),
+          el("label", {}, "Long text", select([["", "Scrolls through once"], ["loop", "Loops round"], ["bounce", "Bounces back and forth"]], p.scroll, v => { p.scroll = v; touch(); })),
+          el("label", {}, "Short text", select([["l", "Left"], ["c", "Centred"], ["r", "Right"]], p.align, v => { p.align = v; touch(); })),
+          el("label", {}, el("input", { type: "checkbox", checked: p.uppercase, onchange: e => { p.uppercase = e.target.checked; touch(); } }), "UPPERCASE"),
           el("label", { title: "When long text scrolls, it pushes the icon out instead of sliding under it" },
             el("input", { type: "checkbox", checked: p.push_icon, onchange: e => { p.push_icon = e.target.checked; touch(); } }), "Text pushes icon out")),
         field("Progress bar, 0 to 100 (template). Drawn on the bottom row.", text(p, "bar", "{{ states('sensor.washer_progress') }}")),
@@ -471,6 +492,8 @@ function render() {
           el("label", {}, "Hours", el("input", { type: "number", className: "num", min: 1, max: 168, value: p.graph_hours,
             oninput: e => { p.graph_hours = +e.target.value; touch(); } })),
           el("label", {}, el("input", { type: "checkbox", checked: p.graph_line, onchange: e => { p.graph_line = e.target.checked; touch(); } }), "Line instead of bars")),
+        field("Bar chart from numbers (template giving up to 16 numbers, e.g. hourly prices), shown instead of the text",
+          text(p, "bars", "{{ state_attr('sensor.nordpool', 'today') }}")),
         field("Drawing behind the text (may be a template). Commands separated by ; — p,x,y,colour · l,x0,y0,x1,y1,colour · r/f,x,y,w,h,colour · c/d,x,y,radius,colour · t,x,y,text,colour",
           text(p, "draw", "f,0,6,32,2,#003300;p,5,7,#00ff00")),
         field("Icon from a template (overrides the icon above). Must give b:name or a number.",
@@ -517,7 +540,7 @@ function render() {
 
 // ---------- presets ----------
 const blank = () => ({ id: "", enabled: true, template: "", icon: "", color: "#ffffff", color_template: "", seconds: 5,
-                       bar: "", effect: "", graph_entity: "", graph_hours: 24, graph_line: false, overlay: "", fx: "", color2: "",
+                       bar: "", effect: "", graph_entity: "", graph_hours: 24, graph_line: false, bars: "", scroll: "", align: "c", uppercase: false, overlay: "", fx: "", color2: "",
                        background: "", push_icon: false, draw: "", state: {} });
 const firstEntity = prefix => entities.find(e => e.id.startsWith(prefix))?.id;
 const WEATHER_ICONS = "{'sunny':'b:sun','clear-night':'b:moon','partlycloudy':'b:partly','cloudy':'b:cloud','rainy':'b:rain','pouring':'b:rain','snowy':'b:snow','snowy-rainy':'b:snow','lightning':'b:thunder','lightning-rainy':'b:thunder','fog':'b:fog','windy':'b:wind','windy-variant':'b:wind'}";
@@ -535,6 +558,7 @@ const PRESETS = [
   ["Two colours", () => ({ template: "In [#2ee66b]12 W[#] Out [#ff2a2a]340 W", _open: true })],
   ["Gradient text", () => ({ template: "Gradient", color: "#ff2a2a", color2: "#2a7fff" })],
   ["Snowy", () => ({ template: "{{ states('sensor.pick_one', with_unit=True) }}", icon: "b:snow", overlay: "snow", color: "#c8e8ff" })],
+  ["Bar chart", () => ({ bars: "{{ [3, 5, 9, 12, 8, 4, 2, 6] }}", icon: "b:euro", color: "#ffd21e", _open: true })],
   ["Matrix background", () => ({ template: "Hello", fx: "matrix", _open: true })],
   ["Drawing", () => ({ draw: "f,0,0,32,8,#00102a;d,6,4,3,#ffd21e;l,12,7,31,2,#2ee66b;t,14,0,Hi,#ffffff", _open: true })],
 ];
@@ -582,8 +606,8 @@ function renderNotify() {
 
 // ---------- clock settings (entities on the device) ----------
 const SETTING_ROWS = [
-  ["Display", [["display", "On", "switch"], ["brightness", "Brightness %", "number"], ["auto_brightness", "Automatic brightness", "switch"], ["scroll_speed", "Scroll speed px/s", "number"]]],
-  ["Clock", [["show_clock", "Show", "switch"], ["clock_face", "Face", "select"], ["clock_format", "Format", "text"], ["colon_blink", "Blinking colon", "switch"], ["weekday_bar", "Weekday bar", "switch"]]],
+  ["Display", [["display", "On", "switch"], ["brightness", "Brightness %", "number"], ["auto_brightness", "Automatic brightness", "switch"], ["scroll_speed", "Scroll speed px/s", "number"], ["volume", "Volume %", "number"]]],
+  ["Clock", [["show_clock", "Show", "switch"], ["clock_face", "Face", "select"], ["clock_format", "Format", "text"], ["colon_blink", "Blinking colon", "switch"], ["weekday_bar", "Weekday bar", "switch"], ["week_starts_monday", "Week starts Monday", "switch"]]],
   ["Own pages", [["show_date", "Date", "switch"], ["date_format", "Format", "text"], ["show_temperature", "Temperature", "switch"], ["show_humidity", "Humidity", "switch"], ["show_battery", "Battery", "switch"]]],
   ["Look", [["transition", "Change between pages", "select"], ["overlay", "Overlay on every page", "select"], ["connection_lights", "Warning dots when Wi-Fi or Home Assistant is lost", "switch"]]],
   ["Night", [["night_mode", "Night mode", "switch"], ["night_start", "From", "time"], ["night_end", "To", "time"], ["night_brightness", "Brightness %", "number"], ["night_clock_only", "Only the clock", "switch"]]],
@@ -608,7 +632,7 @@ async function renderSettings() {
       const v = st[key].value;
       if (kind === "switch") return el("label", {}, el("input", { type: "checkbox", checked: v === "on", onchange: e => set(key, e.target.checked) }), label);
       if (kind === "select") return el("label", {}, label, select((st[key].options || []).map(o => [o, o]), v, val => set(key, val)));
-      if (kind === "number") return el("label", {}, label, el("input", { type: "number", className: "num", min: st[key].min ?? 1, max: st[key].max ?? 100, value: Math.round(v), onchange: e => set(key, +e.target.value) }));
+      if (kind === "number") return el("label", {}, label, el("input", { type: "number", className: "num", min: st[key].min ?? 0, max: st[key].max ?? 100, value: Math.round(v), onchange: e => set(key, +e.target.value) }));
       if (kind === "time") return el("label", {}, label, el("input", { type: "time", value: v.slice(0, 5), onchange: e => set(key, e.target.value + ":00") }));
       return el("label", { title: "strftime: %H:%M, %H:%M:%S, %I:%M %p, %d.%m., %a %d" }, label, el("input", { type: "text", className: "num mono", style: "width:7rem", value: v, onchange: e => set(key, e.target.value) }));
     }))),

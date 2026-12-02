@@ -29,6 +29,8 @@ static const size_t MAX_NOTES = 8;     // messages waiting their turn
 static const size_t FRAME_BYTES = 8 * 8 * 3;
 static const int W = 32, H = 8;
 static const int ICON_W = 9;  // 8 px icon + 1 px gap
+static const uint32_t HOLD_MS = 1000;  // long text rests this long before it starts to move
+static const int LOOP_GAP = 8;         // px between the end of the text and its next copy
 static const Color BLACK(0, 0, 0);
 static const Color WHITE(255, 255, 255);
 
@@ -81,6 +83,8 @@ struct Page {
   std::vector<Seg> segs;
   std::vector<Cmd> draw;
   std::string overlay, fx;  // weather overlay, animated background
+  std::string scroll;       // how long text moves: "" (once through), "loop" or "bounce"
+  char align = 'c';         // text that fits: l, c or r
   Color bg = BLACK, grad = BLACK;
   bool has_grad = false, line = false, push = false;
   // messages only
@@ -109,6 +113,7 @@ struct Options {
   int transition_ms, transition;
   const char *overlay;  // shown on every page that has none of its own
   float dim;            // 0..1, software dimming on top of the brightness (night mode)
+  bool monday_first;
   bool wifi_down, ha_down;  // small warning pixels on the left edge
 };
 
@@ -237,7 +242,7 @@ inline void parse_draw(const std::string &spec, Page &p) {
   }
 }
 
-// "overlay=snow|fx=plasma|bg=#000020|grad=#00ff00|line=1|push=1"
+// "overlay=snow|fx=plasma|bg=#000020|grad=#00ff00|line=1|push=1|scroll=loop|align=l"
 inline void parse_options(const std::string &options, Page &p) {
   if (options.empty())
     return;
@@ -259,6 +264,10 @@ inline void parse_options(const std::string &options, Page &p) {
       p.line = v == "1";
     else if (k == "push")
       p.push = v == "1";
+    else if (k == "scroll")
+      p.scroll = v;
+    else if (k == "align" && !v.empty())
+      p.align = v[0];
   }
 }
 
@@ -638,11 +647,34 @@ inline void draw_icon(Canvas &it, const Icon &ic, int x, uint32_t elapsed, Color
     it.draw_pixel_at(x + i % 8, i / 8, Color(px[i * 3], px[i * 3 + 1], px[i * 3 + 2]));
 }
 
-// Seven day marks on one row, today lit. Monday first.
-inline void draw_weekdays(Canvas &it, esphome::ESPTime now, int x, int seg, int y) {
-  int today = now.is_valid() ? (now.day_of_week + 5) % 7 : -1;
+// Seven day marks on one row, today lit.
+inline void draw_weekdays(Canvas &it, esphome::ESPTime now, int x, int seg, int y, bool monday_first) {
+  int today = !now.is_valid() ? -1 : monday_first ? (now.day_of_week + 5) % 7 : now.day_of_week - 1;
   for (int d = 0; d < 7; d++)
     it.filled_rectangle(x + d * (seg + 1), y, seg, 1, d == today ? WHITE : Color(60, 60, 60));
+}
+
+// Where long text is at a moment, and whether it has been shown long enough.
+// Text starts readable at the left, rests, then moves. Mirrored by scrollPos in index.html.
+struct ScrollPos {
+  int x;
+  bool done;
+};
+inline ScrollPos scroll_pos(const Page &p, int w, int x0, int avail, uint32_t elapsed, int scroll_ms, bool pushing) {
+  int offset = elapsed > HOLD_MS ? (elapsed - HOLD_MS) / scroll_ms : 0;
+  if (p.scroll == "loop") {  // round and round, a copy following behind
+    int period = w + LOOP_GAP;
+    return {x0 - offset % period, offset >= period && elapsed >= p.ms};
+  }
+  if (p.scroll == "bounce") {  // to the end and back, resting at each turn
+    int range = w - avail;
+    uint32_t leg = HOLD_MS + range * scroll_ms, at = elapsed % (2 * leg);
+    bool back = at >= leg;
+    uint32_t m = back ? at - leg : at;
+    int moved = m > HOLD_MS ? std::min(range, (int) ((m - HOLD_MS) / scroll_ms)) : 0;
+    return {x0 - (back ? range - moved : moved), elapsed >= 2 * leg && elapsed >= p.ms};
+  }
+  return {x0 - offset, offset >= (pushing ? w + x0 : w)};  // once through, out at the left
 }
 
 // Draws one page. Returns true once it has been shown long enough:
@@ -676,17 +708,17 @@ inline bool draw_page(Canvas &it, esphome::display::BaseFont *font, const Page &
     int w = text_width(it, font, p.text.c_str());
     int y = p.bar >= 0 ? o.text_y - 1 : o.text_y;  // a bar takes the bottom row
     if (w <= avail) {
-      print_text(it, font, x0 + (avail - w + 1) / 2, y, p, w, elapsed);
-    } else {
-      int offset = elapsed / o.scroll_ms, x = W - offset;  // enters at the right edge
+      int x = p.align == 'l' ? x0 : p.align == 'r' ? W - w : x0 + (avail - w + 1) / 2;
       print_text(it, font, x, y, p, w, elapsed);
-      if (p.push && has_icon) {  // the text pushes the icon out
-        if (x < ICON_W)
-          icon_x = x - ICON_W;
-        done = offset >= W + w;
-      } else {
-        done = offset >= avail + w;  // leaves under the icon
-      }
+    } else {
+      bool pushing = p.push && has_icon && p.scroll.empty();  // the text pushes the icon out ahead of it
+      ScrollPos pos = scroll_pos(p, w, x0, avail, elapsed, o.scroll_ms, pushing);
+      print_text(it, font, pos.x, y, p, w, elapsed);
+      if (p.scroll == "loop")
+        print_text(it, font, pos.x + w + LOOP_GAP, y, p, w, elapsed);
+      if (pushing)
+        icon_x = pos.x - ICON_W;
+      done = pos.done;
     }
   }
   if (p.bar >= 0) {
@@ -776,7 +808,7 @@ inline bool draw_clock(Canvas &it, esphome::display::BaseFont *font, esphome::ES
     small_digit(it, day % 10, day >= 10 ? 5 : 3, 2, BLACK);
   }
   if (o.weekday_bar)
-    draw_weekdays(it, now, sheet ? 10 : 2, sheet ? 2 : 3, H - 1);
+    draw_weekdays(it, now, sheet ? 10 : 2, sheet ? 2 : 3, H - 1, o.monday_first);
   return done;
 }
 
@@ -809,7 +841,7 @@ inline bool draw_builtin(Canvas &it, esphome::display::BaseFont *font, esphome::
     draw_overlay(it, o.overlay, esphome::millis());
     int w = text_width(it, font, buf);
     it.print((W - w + 1) / 2, o.text_y - 1, font, WHITE, buf);
-    draw_weekdays(it, now, 2, 3, H - 1);
+    draw_weekdays(it, now, 2, 3, H - 1, o.monday_first);
   }
   return done;
 }

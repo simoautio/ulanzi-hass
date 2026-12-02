@@ -55,6 +55,10 @@ Under **More**:
 - **Overlay**: snow, rain, drizzle, storm, thunder or frost behind the text.
 - **Animated background**: plasma, colour waves, checkerboard, matrix, stars, ripple or radar.
 - **Gradient to** and **Background**: tick to switch on, then pick the colour.
+- **Long text**: scrolls through once (it starts readable, rests a second, then moves),
+  loops round, or bounces back and forth. **Short text**: left, centred or right. **UPPERCASE**.
+- **Bar chart from numbers**: a template giving up to 16 numbers, such as hourly prices.
+  Shown as wide bars instead of the text; lowest is 1 pixel, highest 8.
 - **Text pushes icon out**: long text pushes the icon off the edge instead of sliding under it.
 - **Progress bar**: a template that gives 0 to 100.
 - **Graph**: an entity and how many hours back, as bars or a line. The graph replaces the
@@ -78,8 +82,8 @@ Good to know:
 These are entities on the clock itself. The add-on shows them for convenience; they are
 also on the device page in Home Assistant, so automations can change them.
 
-- **Display**: on/off, brightness, automatic brightness, scroll speed.
-- **Clock**: face (Time, Calendar, Calendar rings, Big, Binary), format, blinking colon, weekday bar.
+- **Display**: on/off, brightness, automatic brightness, scroll speed, buzzer volume.
+- **Clock**: face (Time, Calendar, Calendar rings, Big, Binary), format, blinking colon, weekday bar, week start.
 - **Own pages**: date, temperature, humidity and battery pages that work without Home Assistant.
 - **Look**: the change between pages (14 kinds or random), an overlay on every page, and
   warning dots: red at the top left when Wi-Fi is lost, yellow at the bottom left when

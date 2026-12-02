@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from app import MAX_PAGES, SEP, Hub, clean_config, graph_heights, icon_frames, parse_bar
+from app import MAX_PAGES, SEP, Hub, bars_to_graph, clean_config, graph_heights, icon_frames, parse_bar, parse_numbers
 from icons import BUILTIN
 
 
@@ -42,6 +42,17 @@ def test_graph_heights():
     assert graph_heights([(0, 0), (99, 7), (100, 7), (999, 7)], 0, 100, 4) == "1118"  # quiet sensor holds its value
 
 
+def test_bars_to_graph():
+    assert parse_numbers("[1.5, -2, 'x', 3]") == [1.5, -2.0, 3.0]
+    assert bars_to_graph([], 32) == ""
+    assert bars_to_graph([0, 10], 5) == "11088"            # two bars, 2 px wide, 1 px gap
+    assert bars_to_graph([5, 5, 5], 5) == "40404"          # flat: middle height
+    g = bars_to_graph(list(range(24)), 32)                 # too many for 32 columns: the last 16
+    assert len(g) == 31 and g[0] == "1" and g[-1] == "8" and g[1] == "0"
+    upper = clean_config({"pages": [{"uppercase": True, "bars": "{{ x }}"}]})["pages"][0]
+    assert upper["uppercase"] and upper["scroll"] == "" and upper["align"] == "c"
+
+
 def test_parse_bar():
     assert [parse_bar(s) for s in ("42.4", "150", "-3", "", "soon")] == [42, 100, 0, -1, -1]
 
@@ -60,6 +71,8 @@ def test_clean_config():
         {"pages": [{"effect": "explode"}]},
         {"pages": [{"overlay": "lava"}]},
         {"pages": [{"fx": "lava"}]},
+        {"pages": [{"scroll": "sideways"}]},
+        {"pages": [{"align": "x"}]},
         {"pages": [{"background": "blue"}]},
         {"pages": [{"graph_entity": "sensor.x; drop"}]},
         {"pages": [{"id": "a"}, {"id": "a"}]},
@@ -75,10 +88,10 @@ def test_rendered(tmp_path, monkeypatch):
     hub = Hub("ulanzi")
     page = clean_config({"pages": [{"icon": "{{ x }}", "color": "#111111", "bar": "{{ y }}"}]})["pages"][0]
     assert hub.rendered(page, SEP.join(["21 °C ", "b:sun", "#FF0000", "55.5"])) == \
-        {"text": "21 °C", "icon": "b:sun", "color": "#ff0000", "bar": 56, "draw": ""}
+        {"text": "21 °C", "icon": "b:sun", "color": "#ff0000", "bar": 56, "draw": "", "bars": ""}
     # junk from templates falls back to something safe
     assert hub.rendered(page, SEP.join(["x", "<script>", "red", "many"])) == \
-        {"text": "x", "icon": "", "color": "#111111", "bar": -1, "draw": ""}
+        {"text": "x", "icon": "", "color": "#111111", "bar": -1, "draw": "", "bars": ""}
     assert hub.rendered(page, SEP.join(["x", "", "", "", "p,1,1,#ff0000;\x00t,0,0,Hei,#fff"]))["draw"] == \
         "p,1,1,#ff0000;t,0,0,Hei,#fff"
     fixed = clean_config({"pages": [{"icon": "2355"}]})["pages"][0]

@@ -209,6 +209,7 @@ display:
           (int) id(transition).active_index().value_or(1),
           OVERLAYS[id(overlay).active_index().value_or(0) % 7],
           dim,
+          id(week_starts_monday).state,
           lights && !wifi::global_wifi_component->is_connected(),
           lights && !api::global_api_server->is_connected(),
       };
@@ -222,9 +223,24 @@ output:
       ignore_strapping_warning: true
 
 rtttl:
+  id: buzzer_player
   output: buzzer
 
 number:
+  - platform: template
+    name: Volume
+    id: volume
+    icon: mdi:volume-high
+    unit_of_measurement: "%"
+    min_value: 0
+    max_value: 100
+    step: 5
+    optimistic: true
+    restore_value: true
+    initial_value: 60
+    entity_category: config
+    on_value:
+      - lambda: id(buzzer_player).set_gain(x / 100.0f);
   - platform: template
     name: Scroll speed
     id: scroll_speed
@@ -409,6 +425,13 @@ switch:
     name: Connection lights
     id: connection_lights
     icon: mdi:lan-disconnect
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    entity_category: config
+  - platform: template
+    name: Week starts Monday
+    id: week_starts_monday
+    icon: mdi:calendar-start
     optimistic: true
     restore_mode: RESTORE_DEFAULT_ON
     entity_category: config

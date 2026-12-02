@@ -41,6 +41,7 @@ FX = ("", "plasma", "waves", "checker", "matrix", "stars", "ripple", "radar")  #
 # The clock's own settings: key -> entity domain. The entity is <domain>.<device>_<key>.
 SETTINGS = {
     "display": "switch", "brightness": "number", "auto_brightness": "switch", "scroll_speed": "number",
+    "volume": "number", "week_starts_monday": "switch",
     "show_clock": "switch", "clock_face": "select", "clock_format": "text", "colon_blink": "switch",
     "weekday_bar": "switch",
     "show_date": "switch", "date_format": "text", "show_temperature": "switch", "show_humidity": "switch",
@@ -101,6 +102,25 @@ def graph_heights(points: list[tuple[float, float]], start: float, end: float, c
     return "".join("0" if v is None else str(4 if hi == lo else 1 + round((v - lo) / (hi - lo) * 7)) for v in values)
 
 
+def bars_to_graph(values: list[float], cols: int) -> str:
+    """A few values -> wide bars with 1 px gaps, as the column heights the clock draws.
+
+    Lowest value is 1 px, highest 8. More values than fit: the last ones are kept.
+    """
+    values = values[-((cols + 1) // 2):]
+    if not values:
+        return ""
+    lo, hi = min(values), max(values)
+    width = max(1, (cols - (len(values) - 1)) // len(values))
+    heights = [str(4 if hi == lo else 1 + round((v - lo) / (hi - lo) * 7)) for v in values]
+    return "0".join(h * width for h in heights)
+
+
+def parse_numbers(s: str) -> list[float]:
+    """'1.5, 2, x 3' or '[1.5, 2, 3]' -> the numbers in it."""
+    return [float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", s)][:32]
+
+
 def parse_bar(s: str) -> int:
     try:
         return max(0, min(100, round(float(s))))
@@ -142,8 +162,10 @@ def clean_config(raw) -> dict:
         if icon and not is_template(icon) and not ICON_ID.fullmatch(icon):
             raise ValueError("icon must be a built-in icon, a LaMetric icon number or a template")
         effect, overlay, fx = text(p.get("effect")), text(p.get("overlay")), text(p.get("fx"))
-        if effect not in EFFECTS or overlay not in OVERLAYS or fx not in FX:
-            raise ValueError("unknown effect, overlay or background")
+        scroll, align = text(p.get("scroll")), text(p.get("align")) or "c"
+        if effect not in EFFECTS or overlay not in OVERLAYS or fx not in FX or scroll not in ("", "loop", "bounce") \
+                or align not in ("l", "c", "r"):
+            raise ValueError("unknown effect, overlay, background, scroll or alignment")
         graph_entity = text(p.get("graph_entity"), 200).strip()
         if graph_entity and not re.fullmatch(r"[a-z0-9_]+\.[a-z0-9_]+", graph_entity):
             raise ValueError("graph entity must look like sensor.name")
@@ -162,6 +184,10 @@ def clean_config(raw) -> dict:
             "graph_line": p.get("graph_line") is True,
             "overlay": overlay,
             "fx": fx,
+            "scroll": scroll,
+            "align": align,
+            "uppercase": p.get("uppercase") is True,
+            "bars": text(p.get("bars")),                        # template giving numbers for a bar chart
             "color2": optional_color(p.get("color2")),          # gradient towards this colour
             "background": optional_color(p.get("background")),
             "push_icon": p.get("push_icon") is True,
@@ -270,21 +296,25 @@ class Hub:
 
     async def push(self, page: dict):
         s = self.state.get(page["id"], {})
-        graph = self.graphs.get(page["id"], "") if page["graph_entity"] else ""
+        graph = self.graphs.get(page["id"], "") if page["graph_entity"] else s.get("bars", "")
         icon = s.get("icon", "")
         await self.ensure_icon(icon)
         options = [f"overlay={page['overlay']}" if page["overlay"] else "",
                    f"fx={page['fx']}" if page["fx"] else "",
                    f"bg={page['background']}" if page["background"] else "",
                    f"grad={page['color2']}" if page["color2"] else "",
-                   "line=1" if page["graph_line"] else "", "push=1" if page["push_icon"] else ""]
+                   "line=1" if page["graph_line"] else "", "push=1" if page["push_icon"] else "",
+                   f"scroll={page['scroll']}" if page["scroll"] else "",
+                   f"align={page['align']}" if page["align"] != "c" else ""]
         await self.call("set_page", id=page["id"], message=s.get("text", ""), icon=icon,
                         color=s.get("color", page["color"]), seconds=page["seconds"],
                         bar=s.get("bar", -1), graph=graph, effect=page["effect"],
                         options="|".join(o for o in options if o), draw=s.get("draw", ""))
 
     def rendered(self, page: dict, result: str) -> dict:
-        text, icon, color, bar, draw = (part.strip() for part in (result.split(SEP) + [""] * 5)[:5])
+        text, icon, color, bar, draw, bars = (part.strip() for part in (result.split(SEP) + [""] * 6)[:6])
+        if page["uppercase"]:
+            text = text.upper()
         if not is_template(page["icon"]):
             icon = page["icon"]
         elif not ICON_ID.fullmatch(icon):
@@ -292,7 +322,8 @@ class Hub:
         color = color.lower()
         return {"text": text, "icon": icon, "color": color if COLOR.fullmatch(color) else page["color"],
                 "bar": parse_bar(bar) if page["bar"].strip() else -1,
-                "draw": re.sub(r"[^ -~äöåÄÖÅ°€]", "", draw)[:600]}
+                "draw": re.sub(r"[^ -~äöåÄÖÅ°€]", "", draw)[:600],
+                "bars": bars_to_graph(parse_numbers(bars), 23 if icon else 32) if page["bars"].strip() else ""}
 
     async def resync(self):
         # ponytail: every edit re-sends everything; fine at 16 pages, diff if it ever flickers.
@@ -307,7 +338,7 @@ class Hub:
                 self.state[p["id"]] = self.rendered(p, "")
                 await self.push(p)  # fixes the order; template results arrive in any order
                 template = SEP.join([p["template"], p["icon"] if is_template(p["icon"]) else "",
-                                     p["color_template"], p["bar"], p["draw"]])
+                                     p["color_template"], p["bar"], p["draw"], p["bars"]])
                 self.subs[await self.send(type="render_template", template=template, report_errors=True)] = ("page", p)
             for i, ind in enumerate(self.config["indicators"]):
                 self.ind_on[i] = False
