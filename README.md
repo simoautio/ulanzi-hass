@@ -61,6 +61,8 @@ independently for ESPHome (none of its code is used).
 - 34 built-in pixel icons, any LaMetric icon by number, animated ones included
 - Progress bars, history graphs as bars or a line, free drawing with pixels, lines,
   rectangles, circles and text
+- Energy pages: electricity price now and for the next 32 hours in level colours, with
+  solar output, solar forecast and a weather icon
 - Weather overlays (snow, rain, drizzle, storm, thunder, frost) and animated backgrounds
   (plasma, colour waves, checkerboard, matrix, stars, ripple, radar)
 - Five clock faces: time, two calendar styles, big digits, binary; weekday bar; blinking colon

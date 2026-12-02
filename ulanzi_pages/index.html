@@ -82,6 +82,13 @@
   <div class="presets" id="presets" style="margin-top:.6rem"></div>
 </div>
 
+<h2>Energy data</h2>
+<p class="hint">Used by the two Energy pages (add them above). Prices are templates that give a plain list of numbers
+  starting at midnight, hourly or every 15 minutes. Examples:
+  <code>{{ state_attr('sensor.nordpool_kwh_fi_eur_3_10_0255', 'today') }}</code> or
+  <code>{{ state_attr('sensor.my_prices', 'today') | map(attribute='value') | list }}</code>.</p>
+<div class="card" id="energy"></div>
+
 <h2>Status lights</h2>
 <p class="hint">Three small lights on the right edge of the clock, shown on top of every page.
   A light is on while its template gives something other than empty, <code>off</code>, <code>false</code> or <code>0</code>.</p>
@@ -265,6 +272,13 @@ function runDraw(buf, spec) {
     else if (f[0] === "r") { rect(buf, a[0], a[1], a[2], 1, c); rect(buf, a[0], a[1] + a[3] - 1, a[2], 1, c); rect(buf, a[0], a[1], 1, a[3], c); rect(buf, a[0] + a[2] - 1, a[1], 1, a[3], c); }
     else if (f[0] === "c" || f[0] === "d") circle(buf, a[0], a[1], a[2], c, f[0] === "d");
     else if (f[0] === "t") { let x = a[0]; for (const ch of chars(f[3])) x += glyph(buf, x, a[1], ch, c); }
+    else if (f[0] === "b" && f.length === 6) {  // picture; black is see-through
+      const hex = f[5];
+      for (let i = 0; i < a[2] * a[3] && i * 6 + 6 <= hex.length; i++) {
+        const px = [0, 2, 4].map(k => parseInt(hex.substr(i * 6 + k, 2), 16));
+        if (px[0] | px[1] | px[2]) put(buf, a[0] + i % a[2], a[1] + Math.floor(i / a[2]), px);
+      }
+    }
   }
 }
 // Overlays, as draw_overlay in pages.h. Each preview keeps its own drops in `store`.
@@ -404,8 +418,10 @@ const screen = () => el("div", { className: "screen" }, el("canvas", { width: W 
 
 // What the preview of a page shows: typed values where they are fixed, last rendered values for templates.
 const SAMPLE_GRAPH = "12234456677887665443322", SAMPLE_BARS = "22033055088066044022011";
+let energySamples = {};  // kind -> drawing with made-up data, until real data has been saved and read
 function previewOf(p) {
   const s = p.state || {};
+  if (p.kind) return { text: "", icon: "", color: [255, 255, 255], bar: -1, graph: "", effect: "", draw: s.draw || energySamples[p.kind] || "" };
   const typed = p.uppercase ? p.template.toUpperCase() : p.template;
   return {
     scroll: p.scroll, align: p.align,
@@ -439,6 +455,7 @@ function statusText(p) {
   const s = p.state || {};
   if (!p.enabled) return "Switched off";
   if (s.error) return "Error: " + s.error;
+  if (p.kind) return s.draw ? "Now: " + s.text : "Shown with sample data. Fill in Energy data below and save.";
   if (p.graph_entity) return s.graph ? `Graph of the last ${p.graph_hours} h` : "Graph: no data yet (save, then give it a moment)";
   if (p.bars.trim()) return s.bars ? "Bar chart" : "Bar chart: no numbers yet (save to see it)";
   if (!isTemplate(p.template)) return "";
@@ -469,6 +486,25 @@ function render() {
     const scr = screen();
     previews.push({ canvas: scr.firstChild, get: () => previewOf(p), indicators: true });
     const move = d => { cfg.pages.splice(i + d, 0, cfg.pages.splice(i, 1)[0]); touch(); render(); };
+    if (p.kind) {
+      return el("div", { className: "card" + (p.enabled ? "" : " off") }, el("div", { className: "top" }, scr,
+        el("div", { className: "fields" },
+          el("div", { className: "row" },
+            el("strong", {}, p.kind === "energy_now" ? "Energy now" : "Energy ahead"),
+            el("span", { className: "spacer" }),
+            el("label", {}, el("input", { type: "checkbox", checked: p.enabled, onchange: e => { p.enabled = e.target.checked; touch(); render(); } }), "On")),
+          el("div", { className: "hint", style: "margin:0" }, p.kind === "energy_now"
+            ? "Weather icon, the price right now in its level colour, the next 8 hours as small bars, and solar output along the bottom."
+            : "32 hours from 2 hours ago. Price bars in their level colour; hours gone are dim, the current hour has a white cap. Top row: brighter where more sun is forecast."),
+          el("div", { className: "row" },
+            el("label", {}, "Seconds", el("input", { type: "number", className: "num", min: 1, max: 600, value: p.seconds, oninput: e => { p.seconds = +e.target.value; touch(); } })),
+            el("span", { className: "spacer" }),
+            el("button", { textContent: "↑", ariaLabel: "Move up", disabled: i === 0, onclick: () => move(-1) }),
+            el("button", { textContent: "↓", ariaLabel: "Move down", disabled: i === cfg.pages.length - 1, onclick: () => move(1) }),
+            el("button", { textContent: "Show now", disabled: !p.id || !p.enabled, onclick: () => api("POST", `api/pages/${p.id}/show`).catch(fail) }),
+            el("button", { className: "danger", textContent: "Delete", onclick: () => { cfg.pages.splice(i, 1); touch(); render(); } })),
+          el("div", { className: "status" }))));
+    }
     const template = text(p, "template", "Text or template, e.g. {{ states('sensor.x', with_unit=True) }}");
     const more = el("details", { open: !!(p._open || p.bar || p.graph_entity || p.color_template || isTemplate(p.icon) || p.draw || p.bars || p.scroll || p.align !== "c" || p.uppercase || p.overlay || p.fx || p.color2 || p.background || p.push_icon) },
       el("summary", {}, "More: overlay, animated background, gradient, progress bar, graph, drawing, changing icon and colour"),
@@ -539,12 +575,14 @@ function render() {
 }
 
 // ---------- presets ----------
-const blank = () => ({ id: "", enabled: true, template: "", icon: "", color: "#ffffff", color_template: "", seconds: 5,
+const blank = () => ({ kind: "", id: "", enabled: true, template: "", icon: "", color: "#ffffff", color_template: "", seconds: 5,
                        bar: "", effect: "", graph_entity: "", graph_hours: 24, graph_line: false, bars: "", scroll: "", align: "c", uppercase: false, overlay: "", fx: "", color2: "",
                        background: "", push_icon: false, draw: "", state: {} });
 const firstEntity = prefix => entities.find(e => e.id.startsWith(prefix))?.id;
 const WEATHER_ICONS = "{'sunny':'b:sun','clear-night':'b:moon','partlycloudy':'b:partly','cloudy':'b:cloud','rainy':'b:rain','pouring':'b:rain','snowy':'b:snow','snowy-rainy':'b:snow','lightning':'b:thunder','lightning-rainy':'b:thunder','fog':'b:fog','windy':'b:wind','windy-variant':'b:wind'}";
 const PRESETS = [
+  ["⚡ Energy now", () => ({ kind: "energy_now", seconds: 8 })],
+  ["⚡ Energy ahead", () => ({ kind: "energy_ahead", seconds: 8 })],
   ["Entity value", () => ({ icon: "b:thermometer", _focus: true })],
   ["Plain text", () => ({ template: "Hello" })],
   ["Date", () => ({ template: "{{ now().strftime('%-d.%-m.') }}", icon: "b:calendar" })],
@@ -565,8 +603,43 @@ const PRESETS = [
 $("presets").append(...PRESETS.map(([name, make]) => el("button", { textContent: name, onclick: () => {
   cfg.pages.push({ ...blank(), ...make() }); touch(); render();
   const card = $("pages").lastElementChild; card.scrollIntoView({ behavior: "smooth", block: "center" });
-  card.querySelector("input[type=text]").focus();
+  card.querySelector("input[type=text]")?.focus();
 } })));
+
+// ---------- energy data ----------
+function renderEnergy() {
+  const e = cfg.energy, d = cfg.energy_data || {};
+  const tpl = (key, placeholder) => el("input", { type: "text", className: "wide mono", value: e[key], placeholder, spellcheck: false,
+    oninput: ev => { e[key] = ev.target.value; touch(); } });
+  const num = (key, label, title) => el("label", { title }, label, el("input", { type: "number", className: "num", step: "any", value: e[key],
+    oninput: ev => { e[key] = ev.target.value; touch(); } }));
+  const pv = tpl("pv_power", "{{ states('sensor.pv_power') }}");
+  const read = [`${d.prices || 0} prices today`, `${d.prices_tomorrow || 0} tomorrow`,
+    d.pv == null ? "no solar output" : `solar ${Math.round(d.pv)} W`, d.weather ? `weather ${d.weather}` : "no weather",
+    `${d.solar_hours || 0} forecast points`].join(" · ");
+  $("energy").replaceChildren(el("div", { className: "fields" },
+    field("Prices today (template giving a list of numbers)", tpl("prices_today", "{{ state_attr('sensor.nordpool', 'today') }}")),
+    field("Prices tomorrow (optional; empty list until they are published)", tpl("prices_tomorrow", "{{ state_attr('sensor.nordpool', 'tomorrow') }}")),
+    el("div", { className: "row" },
+      num("multiply", "Multiply prices by", "For example 100 to turn EUR/kWh into c/kWh"),
+      num("low", "Green at or below", "In the unit after multiplying"),
+      num("high", "Red at or above", "In the unit after multiplying"),
+      el("span", { className: "hint", style: "margin:0" }, "Yellow in between, cyan when negative.")),
+    el("div", { className: "row" },
+      el("label", { className: "stack" }, "Solar output now, in watts (template)", pv),
+      entityInput("…or pick the entity", id => { e.pv_power = pv.value = `{{ states('${id}') }}`; touch(); }),
+      num("pv_peak", "Peak W", "Output that fills the solar bar")),
+    el("div", { className: "row" },
+      el("label", {}, "Weather entity", (() => {
+        const inp = el("input", { type: "text", className: "mono", style: "width:14rem", value: e.weather, placeholder: "weather.home",
+          oninput: ev => { e.weather = ev.target.value.trim(); touch(); } });
+        inp.onfocus = () => inp.setAttribute("list", "entities");
+        return inp; })()),
+      el("label", { title: "Uses the solar forecast that is set up in Home Assistant's Energy dashboard" },
+        el("input", { type: "checkbox", checked: e.solar_forecast, onchange: ev => { e.solar_forecast = ev.target.checked; touch(); } }),
+        "Solar forecast from the Energy dashboard")),
+    el("div", { className: "status" }, "Read from Home Assistant: " + read)));
+}
 
 // ---------- status lights ----------
 function renderIndicators() {
@@ -653,11 +726,11 @@ function header(d) {
   $("state").className = "pill" + (d.connected ? " ok" : "");
   $("action").textContent = `esphome.${d.device}_notify`;
 }
-function adopt(d) { cfg = d; header(d); render(); renderIndicators(); }
+function adopt(d) { cfg = d; header(d); render(); renderIndicators(); renderEnergy(); }
 $("save").onclick = async () => {
   try {
     const keep = ({ state, _open, _graph, _focus, ...p }) => p;
-    adopt(await api("PUT", "api/config", { pages: cfg.pages.map(keep), indicators: cfg.indicators.map(({ on, ...i }) => i) }));
+    adopt(await api("PUT", "api/config", { pages: cfg.pages.map(keep), indicators: cfg.indicators.map(({ on, ...i }) => i), energy: cfg.energy }));
     dirty = false; say("Saved and sent");
   } catch (e) { fail(e); }
 };
@@ -668,13 +741,17 @@ setInterval(async () => {  // fresh values, without touching what is being edite
     const byId = Object.fromEntries(d.pages.map(p => [p.id, p.state]));
     cfg.pages.forEach(p => { if (p.id && byId[p.id]) p.state = byId[p.id]; });
     d.indicators.forEach((ind, i) => { if (cfg.indicators[i]) cfg.indicators[i].on = ind.on; });
+    cfg.energy_data = d.energy_data;
+    const line = document.querySelector("#energy .status");
+    if (line && !dirty) renderEnergy();
     renderStatus(); refreshIconButtons();
   } catch { /* the pill updates on the next successful poll */ }
 }, 3000);
 window.addEventListener("beforeunload", e => { if (dirty) e.preventDefault(); });
 
 (async () => {
-  const [f, builtin, d] = await Promise.all([api("GET", "api/font"), api("GET", "api/icons"), api("GET", "api/config")]);
+  const [f, builtin, d, samples] = await Promise.all([api("GET", "api/font"), api("GET", "api/icons"), api("GET", "api/config"), api("GET", "api/energy/sample")]);
+  energySamples = samples;
   font = f;
   for (const [id, hex] of Object.entries(builtin)) icons[id] = { frames: frames(hex), ms: 0 };
   $("pick-grid").append(...Object.keys(builtin).map(id => {

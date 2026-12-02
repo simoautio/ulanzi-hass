@@ -77,6 +77,49 @@ Good to know:
 - Text that does not fit scrolls once, however long that takes; **Seconds** applies to text that fits.
 - A page whose text comes out empty is skipped.
 
+## Energy pages
+
+Two ready-made pages for electricity price and solar power. Add them with **⚡ Energy now**
+and **⚡ Energy ahead**, then fill in **Energy data** once.
+
+**Energy now** shows, left to right: a weather icon, the price right now as a number in
+its level colour, and the next 8 hours as small bars. The bottom row is a yellow bar for
+current solar output, full at the peak you set.
+
+**Energy ahead** shows 32 hours, starting 2 hours ago, one column per hour:
+
+- Price bars, lowest 1 pixel and highest 7, each in its level colour.
+- Hours already gone are dim; the current hour has a white cap.
+- The top row is a sun strip: brighter where more solar production is forecast.
+- Columns stay empty where prices are not published yet.
+
+Level colours: green at or below your "cheap" price, yellow halfway, red at or above your
+"expensive" price, cyan when the price is negative.
+
+**Energy data**
+
+| Field | What to enter |
+|---|---|
+| Prices today | A template that gives a plain list of numbers from midnight, hourly or every 15 minutes |
+| Prices tomorrow | The same for tomorrow; may give an empty list until they are published |
+| Multiply prices by | For example 100 to turn EUR/kWh into c/kWh |
+| Green at or below / Red at or above | In the unit after multiplying |
+| Solar output now | A template or entity that gives watts |
+| Peak W | The output that fills the solar bar |
+| Weather entity | For the icon, for example `weather.home` |
+| Solar forecast from the Energy dashboard | Uses the forecast set up under Settings > Dashboards > Energy |
+
+Price template examples:
+
+```jinja
+{{ state_attr('sensor.nordpool_kwh_fi_eur_3_10_0255', 'today') }}
+{{ state_attr('sensor.my_prices', 'today') | map(attribute='value') | list }}
+```
+
+The line under the fields shows what was read from Home Assistant, so you can see at once
+whether a template gives numbers. The pictures refresh when the data changes and at least
+every 5 minutes.
+
 ## Clock settings
 
 These are entities on the clock itself. The add-on shows them for convenience; they are

@@ -13,11 +13,13 @@ import re
 import time
 import uuid
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 from aiohttp import ClientSession, WSMsgType, web
 from PIL import Image, ImageSequence
 
+import energy
 from icons import BUILTIN
 
 log = logging.getLogger("ulanzi")
@@ -29,7 +31,9 @@ TOKEN = os.environ.get("HA_TOKEN") or os.environ.get("SUPERVISOR_TOKEN", "")
 WS_URL = f"{HA_URL.rstrip('/')}/api/websocket".replace("http", "ws", 1) if HA_URL else "ws://supervisor/core/websocket"
 ICON_URL = "https://developer.lametric.com/content/apps/icon_thumbs/{}"
 INGRESS_IP = "172.30.32.2"
+FONT = json.loads((HERE / "font.json").read_text())  # the clock's font, for pictures drawn here
 MAX_PAGES = 16  # matches MAX_PAGES in firmware/pages.h
+KINDS = ("", "energy_now", "energy_ahead")  # pages drawn here as a picture instead of text
 MAX_ICON_FRAMES = 24  # per animated icon; the clock holds 200 frames in all
 FRAME_HEX = 8 * 8 * 3 * 2
 FRAMES_PER_CALL = 4  # keeps each action call small
@@ -116,9 +120,9 @@ def bars_to_graph(values: list[float], cols: int) -> str:
     return "0".join(h * width for h in heights)
 
 
-def parse_numbers(s: str) -> list[float]:
+def parse_numbers(s: str, limit: int = 32) -> list[float]:
     """'1.5, 2, x 3' or '[1.5, 2, 3]' -> the numbers in it."""
-    return [float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", s)][:32]
+    return [float(n) for n in re.findall(r"-?\d+(?:\.\d+)?(?:[eE]-?\d+)?", s)][:limit]
 
 
 def parse_bar(s: str) -> int:
@@ -169,7 +173,11 @@ def clean_config(raw) -> dict:
         graph_entity = text(p.get("graph_entity"), 200).strip()
         if graph_entity and not re.fullmatch(r"[a-z0-9_]+\.[a-z0-9_]+", graph_entity):
             raise ValueError("graph entity must look like sensor.name")
+        kind = text(p.get("kind"))
+        if kind not in KINDS:
+            raise ValueError("unknown kind of page")
         pages.append({
+            "kind": kind,
             "id": re.sub(r"[^a-z0-9]", "", text(p.get("id")))[:16] or uuid.uuid4().hex[:8],
             "enabled": p.get("enabled", True) is not False,
             "template": text(p.get("template")),
@@ -201,7 +209,28 @@ def clean_config(raw) -> dict:
         ind = raw_inds[i] if isinstance(raw_inds, list) and i < len(raw_inds) and isinstance(raw_inds[i], dict) else {}
         indicators.append({"template": text(ind.get("template")), "color": color(ind.get("color") or "#ff0000"),
                            "blink": ind.get("blink") is True})
-    return {"pages": pages, "indicators": indicators}
+    def decimal(v, default, what):
+        try:
+            return float(default if v in (None, "") else v)
+        except (TypeError, ValueError):
+            raise ValueError(f"{what} must be a number") from None
+
+    e = raw.get("energy") if isinstance(raw.get("energy"), dict) else {}
+    weather = text(e.get("weather"), 200).strip()
+    if weather and not re.fullmatch(r"weather\.[a-z0-9_]+", weather):
+        raise ValueError("weather must be a weather entity, like weather.home")
+    energy_cfg = {
+        "prices_today": text(e.get("prices_today")),        # template: list of today's prices from midnight
+        "prices_tomorrow": text(e.get("prices_tomorrow")),  # template: the same for tomorrow, may be empty
+        "multiply": decimal(e.get("multiply"), 1, "multiply"),  # e.g. 100 for EUR/kWh -> c/kWh
+        "low": decimal(e.get("low"), 5, "cheap price"),
+        "high": decimal(e.get("high"), 15, "expensive price"),
+        "pv_power": text(e.get("pv_power")),                # template: solar output now, in W
+        "pv_peak": max(1.0, decimal(e.get("pv_peak"), 5000, "solar peak")),
+        "solar_forecast": e.get("solar_forecast", True) is not False,  # from the Energy dashboard
+        "weather": weather,
+    }
+    return {"pages": pages, "indicators": indicators, "energy": energy_cfg}
 
 
 def load_config() -> dict:
@@ -220,6 +249,9 @@ class Hub:
         self.state: dict[str, dict] = {}  # page id -> what was last rendered, maybe with "error"
         self.ind_on = [False, False, False]
         self.graphs: dict[str, str] = {}  # page id -> heights
+        self.energy = {"today": [], "tomorrow": [], "pv": None, "weather": "", "night": False}  # rendered templates
+        self.solar: dict[datetime, float] = {}  # forecast from the Energy dashboard
+        self.tz = datetime.now().astimezone().tzinfo
         self.subs: dict[int, tuple] = {}  # subscription id -> ("page", page) or ("ind", index)
         self.pending: dict[int, asyncio.Future] = {}
         self.sent_icons: set[str] = set()
@@ -294,7 +326,34 @@ class Hub:
 
     # --- pages ---
 
+    def energy_picture(self, page: dict) -> tuple[str, str]:
+        """(drawing command, one-line summary) for an energy page, from what is known right now."""
+        cfg, d = self.config["energy"], self.energy
+        now = datetime.now(self.tz)
+        price = energy.current_price(now, d["today"])
+        if page["kind"] == "energy_ahead":
+            slots = energy.timeline(now, d["today"], d["tomorrow"], self.solar if cfg["solar_forecast"] else {})
+            pic = energy.render_ahead(slots, cfg["low"], cfg["high"])
+            known = sum(1 for p, _ in slots if p is not None)
+            summary = f"{known} hours of prices" + (", with solar forecast" if any(s for _, s in slots) else "")
+        else:
+            hours = energy.hourly(d["today"]) + energy.hourly(d["tomorrow"])
+            icon = energy.WEATHER_ICONS.get(d["weather"], "b:moon" if d["night"] else "b:sun" if d["weather"] == "" else "b:cloud")
+            if d["night"] and icon == "b:sun":
+                icon = "b:moon"
+            ratio = None if d["pv"] is None else d["pv"] / cfg["pv_peak"]
+            pic = energy.render_now(price, hours[now.hour:now.hour + 8], ratio, BUILTIN[icon], cfg["low"], cfg["high"], FONT)
+            summary = ("no price yet" if price is None else f"price now {price:.1f}") + \
+                      ("" if d["pv"] is None else f", solar {d['pv']:.0f} W")
+        return pic.command(), summary
+
     async def push(self, page: dict):
+        if page["kind"]:
+            draw, summary = self.energy_picture(page)
+            self.state[page["id"]] = {"draw": draw, "text": summary}
+            await self.call("set_page", id=page["id"], message="", icon="", color="#ffffff", seconds=page["seconds"],
+                            bar=-1, graph="", effect="", options="", draw=draw)
+            return
         s = self.state.get(page["id"], {})
         graph = self.graphs.get(page["id"], "") if page["graph_entity"] else s.get("bars", "")
         icon = s.get("icon", "")
@@ -334,7 +393,16 @@ class Hub:
             self.state.clear()
             self.sent_icons.clear()
             await self.call("clear")
+            e = self.config["energy"]
+            if any(p["kind"] for p in self.pages):
+                weather = f"{{{{ states('{e['weather']}') }}}}" if e["weather"] else ""
+                template = SEP.join([e["prices_today"], e["prices_tomorrow"], e["pv_power"], weather,
+                                     "{{ is_state('sun.sun', 'below_horizon') }}"])
+                self.subs[await self.send(type="render_template", template=template, report_errors=True)] = ("energy", None)
             for p in self.pages:
+                if p["kind"]:
+                    await self.push(p)
+                    continue
                 self.state[p["id"]] = self.rendered(p, "")
                 await self.push(p)  # fixes the order; template results arrive in any order
                 template = SEP.join([p["template"], p["icon"] if is_template(p["icon"]) else "",
@@ -359,6 +427,21 @@ class Hub:
             else:
                 self.state[target["id"]] = self.rendered(target, str(ev.get("result", "")))
                 await self.push(target)
+        elif m["type"] == "event" and kind == "energy":
+            if "error" in m["event"]:
+                for p in self.pages:
+                    if p["kind"]:
+                        self.state[p["id"]] = {**self.state.get(p["id"], {}), "error": m["event"]["error"]}
+                return
+            today, tomorrow, pv, weather, night = (part.strip() for part in
+                                                   (str(m["event"].get("result", "")).split(SEP) + [""] * 5)[:5])
+            k = self.config["energy"]["multiply"]
+            pv_numbers = parse_numbers(pv)
+            self.energy = {"today": [v * k for v in parse_numbers(today, 200)],
+                           "tomorrow": [v * k for v in parse_numbers(tomorrow, 200)],
+                           "pv": pv_numbers[0] if pv_numbers else None, "weather": weather.lower(),
+                           "night": night.lower() == "true"}
+            await self.push_energy()
         elif m["type"] == "event" and kind == "ind":
             ind = self.config["indicators"][target]
             on = "error" not in m["event"] and str(m["event"].get("result", "")).strip().lower() not in FALSY
@@ -402,6 +485,29 @@ class Hub:
                 self.subs.clear()
             await asyncio.sleep(10)
 
+    async def push_energy(self):
+        for p in self.pages:
+            if p["kind"]:
+                await self.push(p)
+
+    async def refresh_energy(self):
+        """Time zone and solar forecast need a question to HA, so they are fetched here, not in on_message."""
+        if not any(p["kind"] for p in self.pages):
+            return
+        try:
+            self.tz = ZoneInfo((await self.ask(type="get_config"))["time_zone"])
+        except Exception as e:
+            log.warning("time zone: %s", e)
+        if self.config["energy"]["solar_forecast"]:
+            try:
+                forecast = await self.ask(type="energy/solar_forecast") or {}
+                self.solar = {datetime.fromisoformat(t): float(w) for entry in forecast.values()
+                              for t, w in (entry.get("wh_hours") or {}).items()}
+            except Exception as e:  # no Energy dashboard, or no forecast configured in it
+                log.info("no solar forecast from the Energy dashboard: %s", e)
+                self.solar = {}
+        await self.push_energy()  # also moves the pictures on as the hour changes
+
     # --- graphs ---
 
     async def refresh_graph(self, page: dict):
@@ -429,6 +535,11 @@ class Hub:
             except asyncio.TimeoutError:
                 pass
             self.graph_kick.clear()
+            if self.ws is not None:
+                try:
+                    await self.refresh_energy()
+                except Exception as e:
+                    log.warning("energy pages: %s", e)
             for page in [p for p in self.pages if p["graph_entity"]]:
                 if self.ws is None:
                     break
@@ -451,6 +562,9 @@ def view(hub: Hub) -> web.Response:
         "max_pages": MAX_PAGES,
         "pages": pages,
         "indicators": [{**ind, "on": hub.ind_on[i]} for i, ind in enumerate(hub.config["indicators"])],
+        "energy": hub.config["energy"],
+        "energy_data": {"prices": len(hub.energy["today"]), "prices_tomorrow": len(hub.energy["tomorrow"]),
+                        "pv": hub.energy["pv"], "weather": hub.energy["weather"], "solar_hours": len(hub.solar)},
     })
 
 
@@ -570,6 +684,11 @@ async def get_entities(request):
         key=lambda e: e["id"]))
 
 
+async def get_energy_sample(request):
+    """The energy pages with made-up data, for the preview before anything is saved."""
+    return web.json_response({k: energy.sample(k, FONT, BUILTIN["b:partly"]).command() for k in KINDS if k})
+
+
 async def get_icons(request):
     return web.json_response(BUILTIN)
 
@@ -618,6 +737,7 @@ def main():
         web.post("/api/moodlight", post_moodlight),
         web.get("/api/entities", get_entities),
         web.get("/api/icons", get_icons),
+        web.get("/api/energy/sample", get_energy_sample),
         web.get("/api/icon/{id}", get_icon),
     ])
     web.run_app(app, host="127.0.0.1" if HA_URL else "0.0.0.0", port=8099, print=None, access_log=None)

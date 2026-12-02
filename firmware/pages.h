@@ -222,6 +222,7 @@ inline void parse_text(const std::string &raw, Page &p) {
 //   r,x,y,w,h,colour        rectangle outline      f,x,y,w,h,colour   filled rectangle
 //   c,x,y,radius,colour     circle outline         d,x,y,radius,colour  filled circle (disc)
 //   t,x,y,text,colour       text (no ',' or ';' in it)
+//   b,x,y,w,h,hex           picture: w*h pixels row by row, RRGGBB each; black is see-through
 inline void parse_draw(const std::string &spec, Page &p) {
   p.draw.clear();
   if (spec.empty())
@@ -235,6 +236,13 @@ inline void parse_draw(const std::string &spec, Page &p) {
     if (cmd.type == 't') {
       cmd.text = f[3];
       numbers = 2;
+    }
+    if (cmd.type == 'b') {  // keep the pixels as bytes
+      const std::string &hex = f.back();
+      if (f.size() != 6 || hex.size() != (size_t) atoi(f[3].c_str()) * atoi(f[4].c_str()) * 6 || hex.size() > W * H * 6)
+        continue;
+      for (size_t i = 0; i < hex.size(); i += 2)
+        cmd.text += (char) strtoul(hex.substr(i, 2).c_str(), nullptr, 16);
     }
     for (size_t i = 0; i < numbers && i < 4; i++)
       cmd.a[i] = atoi(f[i + 1].c_str());
@@ -525,6 +533,13 @@ inline void run_draw(Canvas &it, esphome::display::BaseFont *font, const Page &p
       case 'c': it.circle(c.a[0], c.a[1], c.a[2], c.color); break;
       case 'd': it.filled_circle(c.a[0], c.a[1], c.a[2], c.color); break;
       case 't': it.print(c.a[0], c.a[1], font, c.color, c.text.c_str()); break;
+      case 'b':
+        for (int i = 0; i < c.a[2] * c.a[3]; i++) {
+          const uint8_t *px = (const uint8_t *) &c.text[i * 3];
+          if (px[0] | px[1] | px[2])
+            it.draw_pixel_at(c.a[0] + i % c.a[2], c.a[1] + i / c.a[2], Color(px[0], px[1], px[2]));
+        }
+        break;
     }
   }
 }
