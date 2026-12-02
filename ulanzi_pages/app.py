@@ -1,8 +1,8 @@
 """Ulanzi Pages: keeps the clock's page list in sync with Home Assistant.
 
-The clock owns display and rotation. This process renders each page's template
-through HA's WebSocket API and pushes the text with the ESPHome actions
-esphome.<device>_set_page / set_icon / clear / show.
+The clock owns display and rotation. This process renders each page's templates
+through HA's WebSocket API and pushes the result with the ESPHome actions
+esphome.<device>_set_page / set_icon / indicator / clear / show / notify.
 """
 import asyncio
 import io
@@ -10,14 +10,19 @@ import json
 import logging
 import os
 import re
+import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 from aiohttp import ClientSession, WSMsgType, web
-from PIL import Image
+from PIL import Image, ImageSequence
+
+from icons import BUILTIN
 
 log = logging.getLogger("ulanzi")
 
+HERE = Path(__file__).parent
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 HA_URL = os.environ.get("HA_URL")  # development only, e.g. http://homeassistant.local:8123
 TOKEN = os.environ.get("HA_TOKEN") or os.environ.get("SUPERVISOR_TOKEN", "")
@@ -25,6 +30,15 @@ WS_URL = f"{HA_URL.rstrip('/')}/api/websocket".replace("http", "ws", 1) if HA_UR
 ICON_URL = "https://developer.lametric.com/content/apps/icon_thumbs/{}"
 INGRESS_IP = "172.30.32.2"
 MAX_PAGES = 16  # matches MAX_PAGES in firmware/pages.h
+MAX_ICON_FRAMES = 24  # per animated icon; the clock holds 200 frames in all
+FRAME_HEX = 8 * 8 * 3 * 2
+FRAMES_PER_CALL = 4  # keeps each action call small
+GRAPH_REFRESH = 300  # seconds
+SEP = "\x1f"  # joins a page's templates so one subscription renders them together
+EFFECTS = ("", "rainbow", "blink", "fade")
+FALSY = ("", "false", "off", "0", "no", "none", "unknown", "unavailable")
+COLOR = re.compile(r"#[0-9a-f]{6}")
+ICON_ID = re.compile(r"b:[a-z]+|[0-9]{1,8}")
 
 
 def device_name() -> str:
@@ -37,57 +51,139 @@ def device_name() -> str:
     return name
 
 
-def icon_hex(data: bytes) -> str:
-    """Any image (first frame if animated) -> 8x8 RGB on black, as 384 hex chars."""
+def is_template(s: str) -> bool:
+    return "{{" in s or "{%" in s
+
+
+def icon_frames(data: bytes) -> tuple[str, int]:
+    """Any image -> (8x8 RGB frames on black as hex, milliseconds per frame; 0 for a still)."""
     img = Image.open(io.BytesIO(data))
-    img.seek(0)
-    img = img.convert("RGBA").resize((8, 8), Image.NEAREST)
     black = Image.new("RGBA", (8, 8), (0, 0, 0, 255))
-    return Image.alpha_composite(black, img).convert("RGB").tobytes().hex()
+    frames = []
+    for frame in ImageSequence.Iterator(img):
+        small = frame.convert("RGBA").resize((8, 8), Image.NEAREST)
+        frames.append(Image.alpha_composite(black, small).convert("RGB").tobytes().hex())
+        if len(frames) == MAX_ICON_FRAMES:
+            break
+    ms = max(50, int(img.info.get("duration") or 100)) if len(frames) > 1 else 0
+    return "".join(frames), ms
 
 
-def clean_pages(raw) -> list[dict]:
+def graph_heights(points: list[tuple[float, float]], start: float, end: float, cols: int) -> str:
+    """Time series -> one digit 0..8 per column: the bar heights the clock draws. 0 = no data yet."""
+    sums, counts = [0.0] * cols, [0] * cols
+    for ts, value in points:
+        col = min(cols - 1, max(0, int((ts - start) / (end - start) * cols)))
+        sums[col] += value
+        counts[col] += 1
+    values, last = [], None
+    for s, c in zip(sums, counts):
+        last = s / c if c else last  # a quiet sensor keeps its last value
+        values.append(last)
+    known = [v for v in values if v is not None]
+    if not known:
+        return ""
+    lo, hi = min(known), max(known)
+    return "".join("0" if v is None else str(4 if hi == lo else 1 + round((v - lo) / (hi - lo) * 7)) for v in values)
+
+
+def parse_bar(s: str) -> int:
+    try:
+        return max(0, min(100, round(float(s))))
+    except ValueError:
+        return -1
+
+
+def clean_config(raw) -> dict:
     """Validate what the browser sent. Raises ValueError with a message for the user."""
-    if not isinstance(raw, list) or not all(isinstance(p, dict) for p in raw):
+    if not isinstance(raw, dict):
+        raise ValueError("expected an object")
+    raw_pages, raw_inds = raw.get("pages", []), raw.get("indicators", [])
+    if not isinstance(raw_pages, list) or not all(isinstance(p, dict) for p in raw_pages):
         raise ValueError("expected a list of pages")
-    if len(raw) > MAX_PAGES:
+    if len(raw_pages) > MAX_PAGES:
         raise ValueError(f"at most {MAX_PAGES} pages")
-    pages = []
-    for p in raw:
-        icon = str(p.get("icon") or "").strip()
-        color = str(p.get("color") or "#ffffff").lower()
-        if icon and not re.fullmatch(r"[0-9]{1,8}", icon):
-            raise ValueError("icon must be a LaMetric icon number")
-        if not re.fullmatch(r"#[0-9a-f]{6}", color):
+
+    def color(v):
+        v = str(v or "#ffffff").lower()
+        if not COLOR.fullmatch(v):
             raise ValueError("colour must look like #rrggbb")
+        return v
+
+    def text(v, limit=2000):
+        return str(v or "")[:limit]
+
+    def number(v, lo, hi, default, what):
         try:
-            seconds = max(1, min(600, int(p.get("seconds") or 5)))
+            return max(lo, min(hi, int(v or default)))
         except (TypeError, ValueError):
-            raise ValueError("seconds must be a number") from None
+            raise ValueError(f"{what} must be a number") from None
+
+    pages = []
+    for p in raw_pages:
+        icon = text(p.get("icon")).strip()
+        if icon and not is_template(icon) and not ICON_ID.fullmatch(icon):
+            raise ValueError("icon must be a built-in icon, a LaMetric icon number or a template")
+        effect = text(p.get("effect"))
+        if effect not in EFFECTS:
+            raise ValueError("unknown effect")
+        graph_entity = text(p.get("graph_entity"), 200).strip()
+        if graph_entity and not re.fullmatch(r"[a-z0-9_]+\.[a-z0-9_]+", graph_entity):
+            raise ValueError("graph entity must look like sensor.name")
         pages.append({
-            "id": re.sub(r"[^a-z0-9]", "", str(p.get("id") or ""))[:16] or uuid.uuid4().hex[:8],
-            "template": str(p.get("template") or "")[:2000],
+            "id": re.sub(r"[^a-z0-9]", "", text(p.get("id")))[:16] or uuid.uuid4().hex[:8],
+            "enabled": p.get("enabled", True) is not False,
+            "template": text(p.get("template")),
             "icon": icon,
-            "color": color,
-            "seconds": seconds,
+            "color": color(p.get("color")),
+            "color_template": text(p.get("color_template")),
+            "seconds": number(p.get("seconds"), 1, 600, 5, "seconds"),
+            "bar": text(p.get("bar")),
+            "effect": effect,
+            "graph_entity": graph_entity,
+            "graph_hours": number(p.get("graph_hours"), 1, 168, 24, "graph hours"),
         })
     if len({p["id"] for p in pages}) != len(pages):
         raise ValueError("duplicate page id")
-    return pages
+
+    indicators = []
+    for i in range(3):
+        ind = raw_inds[i] if isinstance(raw_inds, list) and i < len(raw_inds) and isinstance(raw_inds[i], dict) else {}
+        indicators.append({"template": text(ind.get("template")), "color": color(ind.get("color") or "#ff0000"),
+                           "blink": ind.get("blink") is True})
+    return {"pages": pages, "indicators": indicators}
+
+
+def load_config() -> dict:
+    for name in ("config.json", "pages.json"):  # pages.json: version 0.1
+        f = DATA / name
+        if f.exists():
+            raw = json.loads(f.read_text())
+            return clean_config(raw if isinstance(raw, dict) else {"pages": raw})
+    return clean_config({})
 
 
 class Hub:
     def __init__(self, device: str):
         self.device = device
-        self.file = DATA / "pages.json"
-        self.pages: list[dict] = json.loads(self.file.read_text()) if self.file.exists() else []
-        self.status: dict[str, dict] = {}  # page id -> {"value": ...} or {"error": ...}
-        self.subs: dict[int, dict] = {}  # render_template subscription id -> page
+        self.config = load_config()
+        self.state: dict[str, dict] = {}  # page id -> what was last rendered, maybe with "error"
+        self.ind_on = [False, False, False]
+        self.graphs: dict[str, str] = {}  # page id -> heights
+        self.subs: dict[int, tuple] = {}  # subscription id -> ("page", page) or ("ind", index)
         self.pending: dict[int, asyncio.Future] = {}
+        self.sent_icons: set[str] = set()
         self.ws = None
         self.session: ClientSession | None = None
         self.msg_id = 0
         self.lock = asyncio.Lock()
+        self.graph_kick = asyncio.Event()
+
+    @property
+    def pages(self) -> list[dict]:
+        return [p for p in self.config["pages"] if p["enabled"]]
+
+    # --- Home Assistant connection ---
 
     async def send(self, **msg) -> int:
         self.msg_id += 1
@@ -97,17 +193,60 @@ class Hub:
     async def call(self, action: str, **data):
         await self.send(type="call_service", domain="esphome", service=f"{self.device}_{action}", service_data=data)
 
-    async def push(self, page: dict, text: str):
-        await self.call("set_page", id=page["id"], message=text, icon=page["icon"],
-                        color=page["color"], seconds=page["seconds"])
+    async def ask(self, **msg):
+        """Send and wait for the answer. Never call from on_message: it would wait on itself."""
+        fut = asyncio.get_running_loop().create_future()
+        self.pending[await self.send(**msg)] = fut
+        return await asyncio.wait_for(fut, 20)
 
-    async def icon(self, icon_id: str) -> str:
-        f = DATA / "icons" / f"{icon_id}.hex"
+    # --- icons ---
+
+    async def icon(self, icon_id: str) -> tuple[str, int]:
+        if icon_id in BUILTIN:
+            return BUILTIN[icon_id], 0
+        if not re.fullmatch(r"[0-9]{1,8}", icon_id):
+            raise ValueError(f"no icon '{icon_id}'")
+        f = DATA / "icons" / f"{icon_id}.json"
         if not f.exists():
             async with self.session.get(ICON_URL.format(icon_id), raise_for_status=True) as r:
                 f.parent.mkdir(parents=True, exist_ok=True)
-                f.write_text(icon_hex(await r.read()))
-        return f.read_text()
+                f.write_text(json.dumps(icon_frames(await r.read())))
+        hex_, ms = json.loads(f.read_text())
+        return hex_, ms
+
+    async def ensure_icon(self, icon_id: str):
+        if not icon_id or icon_id in self.sent_icons:
+            return
+        self.sent_icons.add(icon_id)  # also when it fails: no retry storm; a resync tries again
+        try:
+            hex_, ms = await self.icon(icon_id)
+        except Exception as e:  # bad id or no internet: the page still shows, without icon
+            log.warning("icon %s: %s", icon_id, e)
+            return
+        step = FRAME_HEX * FRAMES_PER_CALL
+        for i in range(0, len(hex_), step):
+            await self.call("set_icon", id=icon_id, hex=hex_[i:i + step], frame_ms=ms, append=i > 0)
+
+    # --- pages ---
+
+    async def push(self, page: dict):
+        s = self.state.get(page["id"], {})
+        graph = self.graphs.get(page["id"], "") if page["graph_entity"] else ""
+        icon = s.get("icon", "")
+        await self.ensure_icon(icon)
+        await self.call("set_page", id=page["id"], message=s.get("text", ""), icon=icon,
+                        color=s.get("color", page["color"]), seconds=page["seconds"],
+                        bar=s.get("bar", -1), graph=graph, effect=page["effect"])
+
+    def rendered(self, page: dict, result: str) -> dict:
+        text, icon, color, bar = (part.strip() for part in (result.split(SEP) + [""] * 4)[:4])
+        if not is_template(page["icon"]):
+            icon = page["icon"]
+        elif not ICON_ID.fullmatch(icon):
+            icon = ""
+        color = color.lower()
+        return {"text": text, "icon": icon, "color": color if COLOR.fullmatch(color) else page["color"],
+                "bar": parse_bar(bar) if page["bar"].strip() else -1}
 
     async def resync(self):
         # ponytail: every edit re-sends everything; fine at 16 pages, diff if it ever flickers.
@@ -115,35 +254,50 @@ class Hub:
             for sub in self.subs:
                 await self.send(type="unsubscribe_events", subscription=sub)
             self.subs.clear()
-            self.status.clear()
+            self.state.clear()
+            self.sent_icons.clear()
             await self.call("clear")
-            for icon_id in {p["icon"] for p in self.pages if p["icon"]}:
-                try:
-                    await self.call("set_icon", id=icon_id, hex=await self.icon(icon_id))
-                except Exception as e:  # bad id or no internet: page still shows, without icon
-                    log.warning("icon %s: %s", icon_id, e)
             for p in self.pages:
-                await self.push(p, "")  # fixes the order; template results arrive in any order
-                self.subs[await self.send(type="render_template", template=p["template"], report_errors=True)] = p
+                self.state[p["id"]] = self.rendered(p, "")
+                await self.push(p)  # fixes the order; template results arrive in any order
+                template = SEP.join([p["template"], p["icon"] if is_template(p["icon"]) else "",
+                                     p["color_template"], p["bar"]])
+                self.subs[await self.send(type="render_template", template=template, report_errors=True)] = ("page", p)
+            for i, ind in enumerate(self.config["indicators"]):
+                self.ind_on[i] = False
+                await self.call("indicator", index=i + 1, color="", blink=False)
+                if ind["template"].strip():
+                    self.subs[await self.send(type="render_template", template=ind["template"],
+                                              report_errors=True)] = ("ind", i)
+            for name in BUILTIN:  # all of them, so automations can use any b: icon in notify
+                await self.ensure_icon(name)
+        self.graph_kick.set()
 
     async def on_message(self, m: dict):
-        page = self.subs.get(m.get("id"))
-        if m["type"] == "event" and page:
+        kind, target = self.subs.get(m.get("id"), (None, None))
+        if m["type"] == "event" and kind == "page":
             ev = m["event"]
             if "error" in ev:
-                self.status[page["id"]] = {"error": ev["error"]}
+                self.state[target["id"]] = {**self.state.get(target["id"], {}), "error": ev["error"]}
             else:
-                text = str(ev.get("result", "")).strip()
-                self.status[page["id"]] = {"value": text}
-                await self.push(page, text)
+                self.state[target["id"]] = self.rendered(target, str(ev.get("result", "")))
+                await self.push(target)
+        elif m["type"] == "event" and kind == "ind":
+            ind = self.config["indicators"][target]
+            on = "error" not in m["event"] and str(m["event"].get("result", "")).strip().lower() not in FALSY
+            self.ind_on[target] = on
+            await self.call("indicator", index=target + 1, color=ind["color"] if on else "", blink=ind["blink"])
         elif m["type"] == "event":  # the clock asked for its pages (it rebooted)
             await self.resync()
         elif m["type"] == "result":
             fut = self.pending.pop(m["id"], None)
-            if fut:
-                fut.set_result(m.get("result"))
-            elif not m["success"] and page:
-                self.status[page["id"]] = {"error": m["error"]["message"]}
+            if fut and not fut.done():
+                if m["success"]:
+                    fut.set_result(m.get("result"))
+                else:
+                    fut.set_exception(RuntimeError(m["error"]["message"]))
+            elif not m["success"] and kind == "page":
+                self.state[target["id"]] = {"error": m["error"]["message"]}
             elif not m["success"]:
                 log.warning("HA: %s", m["error"]["message"])
 
@@ -171,18 +325,55 @@ class Hub:
                 self.subs.clear()
             await asyncio.sleep(10)
 
-    async def ask(self, **msg):
-        fut = asyncio.get_running_loop().create_future()
-        self.pending[await self.send(**msg)] = fut
-        return await asyncio.wait_for(fut, 10)
+    # --- graphs ---
+
+    async def refresh_graph(self, page: dict):
+        end = time.time()
+        start = end - page["graph_hours"] * 3600
+        history = await self.ask(
+            type="history/history_during_period", entity_ids=[page["graph_entity"]],
+            start_time=datetime.fromtimestamp(start, timezone.utc).isoformat(),
+            minimal_response=True, no_attributes=True, significant_changes_only=False)
+        points = []
+        for e in (history or {}).get(page["graph_entity"], []):
+            try:
+                ts = e.get("lu") or datetime.fromisoformat(e.get("last_changed") or e["last_updated"]).timestamp()
+                points.append((float(ts), float(e.get("s", e.get("state")))))
+            except (TypeError, ValueError, KeyError):
+                continue  # unavailable, unknown and other non-numbers
+        cols = 23 if page["icon"] else 32
+        self.graphs[page["id"]] = graph_heights(points, start, end, cols)
+        await self.push(page)
+
+    async def graph_loop(self):
+        while True:
+            try:
+                await asyncio.wait_for(self.graph_kick.wait(), GRAPH_REFRESH)
+            except asyncio.TimeoutError:
+                pass
+            self.graph_kick.clear()
+            for page in [p for p in self.pages if p["graph_entity"]]:
+                if self.ws is None:
+                    break
+                try:
+                    await self.refresh_graph(page)
+                except Exception as e:
+                    self.state[page["id"]] = {**self.state.get(page["id"], {}), "error": f"graph: {e}"}
 
 
 def view(hub: Hub) -> web.Response:
+    pages = []
+    for p in hub.config["pages"]:
+        state = dict(hub.state.get(p["id"], {})) if p["enabled"] else {}
+        if p["graph_entity"]:
+            state["graph"] = hub.graphs.get(p["id"], "")
+        pages.append({**p, "state": state})
     return web.json_response({
         "device": hub.device,
         "connected": hub.ws is not None,
         "max_pages": MAX_PAGES,
-        "pages": [{**p, **hub.status.get(p["id"], {})} for p in hub.pages],
+        "pages": pages,
+        "indicators": [{**ind, "on": hub.ind_on[i]} for i, ind in enumerate(hub.config["indicators"])],
     })
 
 
@@ -191,17 +382,19 @@ def need_ha(hub: Hub):
         raise web.HTTPServiceUnavailable(text="not connected to Home Assistant")
 
 
-async def get_pages(request):
+async def get_config(request):
     return view(request.app["hub"])
 
 
-async def put_pages(request):
+async def put_config(request):
     hub = request.app["hub"]
     try:
-        hub.pages = clean_pages(await request.json())
+        hub.config = clean_config(await request.json())
     except ValueError as e:
         raise web.HTTPBadRequest(text=str(e))
-    hub.file.write_text(json.dumps(hub.pages, indent=1))
+    DATA.mkdir(parents=True, exist_ok=True)
+    (DATA / "config.json").write_text(json.dumps(hub.config, indent=1))
+    hub.graphs = {k: v for k, v in hub.graphs.items() if any(p["id"] == k for p in hub.pages)}
     if hub.ws is not None:
         await hub.resync()
     return view(hub)
@@ -214,6 +407,29 @@ async def show_page(request):
     return web.Response()
 
 
+async def post_notify(request):
+    hub = request.app["hub"]
+    need_ha(hub)
+    body = await request.json()
+    icon = str(body.get("icon") or "")
+    color = str(body.get("color") or "#ffffff").lower()
+    effect = str(body.get("effect") or "")
+    if (icon and not ICON_ID.fullmatch(icon)) or not COLOR.fullmatch(color) or effect not in EFFECTS:
+        raise web.HTTPBadRequest(text="bad icon, colour or effect")
+    await hub.ensure_icon(icon)
+    await hub.call("notify", message=str(body.get("message") or "")[:500], icon=icon, color=color,
+                   seconds=8, melody=str(body.get("melody") or "")[:500], effect=effect,
+                   hold=body.get("hold") is True)
+    return web.Response()
+
+
+async def post_dismiss(request):
+    hub = request.app["hub"]
+    need_ha(hub)
+    await hub.call("dismiss")
+    return web.Response()
+
+
 async def get_entities(request):
     hub = request.app["hub"]
     need_ha(hub)
@@ -221,6 +437,18 @@ async def get_entities(request):
     return web.json_response(sorted(
         ({"id": s["entity_id"], "name": s["attributes"].get("friendly_name", "")} for s in states),
         key=lambda e: e["id"]))
+
+
+async def get_icons(request):
+    return web.json_response(BUILTIN)
+
+
+async def get_icon(request):
+    try:
+        hex_, ms = await request.app["hub"].icon(request.match_info["id"])
+    except Exception:
+        raise web.HTTPNotFound(text="no such icon")
+    return web.json_response({"hex": hex_, "ms": ms}, headers={"Cache-Control": "max-age=86400"})
 
 
 @web.middleware
@@ -233,9 +461,10 @@ async def ingress_only(request, handler):
 async def hub_ctx(app):
     hub = app["hub"]
     hub.session = ClientSession()
-    task = asyncio.create_task(hub.run())
+    tasks = [asyncio.create_task(hub.run()), asyncio.create_task(hub.graph_loop())]
     yield
-    task.cancel()
+    for t in tasks:
+        t.cancel()
     await hub.session.close()
 
 
@@ -244,13 +473,17 @@ def main():
     app = web.Application(middlewares=[ingress_only])
     app["hub"] = Hub(device_name())
     app.cleanup_ctx.append(hub_ctx)
-    index = Path(__file__).with_name("index.html")
     app.add_routes([
-        web.get("/", lambda r: web.FileResponse(index)),
-        web.get("/api/pages", get_pages),
-        web.put("/api/pages", put_pages),
+        web.get("/", lambda r: web.FileResponse(HERE / "index.html")),
+        web.get("/api/font", lambda r: web.FileResponse(HERE / "font.json")),
+        web.get("/api/config", get_config),
+        web.put("/api/config", put_config),
         web.post("/api/pages/{id}/show", show_page),
+        web.post("/api/notify", post_notify),
+        web.post("/api/dismiss", post_dismiss),
         web.get("/api/entities", get_entities),
+        web.get("/api/icons", get_icons),
+        web.get("/api/icon/{id}", get_icon),
     ])
     web.run_app(app, host="127.0.0.1" if HA_URL else "0.0.0.0", port=8099, print=None, access_log=None)
 

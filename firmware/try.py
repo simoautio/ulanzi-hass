@@ -2,6 +2,8 @@
 
   .venv/bin/python firmware/try.py ulanzi.local notify message="Hei äö 21°C" color="#ff8800"
   .venv/bin/python firmware/try.py ulanzi.local set_page id=a message="A long text that has to scroll" seconds=5
+  .venv/bin/python firmware/try.py ulanzi.local set_page id=b message="42 %" bar=42 effect=rainbow
+  .venv/bin/python firmware/try.py ulanzi.local indicator index=1 color="#ff0000" blink=true
   .venv/bin/python firmware/try.py ulanzi.local clear
 """
 import asyncio
@@ -9,7 +11,7 @@ import re
 import sys
 from pathlib import Path
 
-from aioesphomeapi import APIClient
+from aioesphomeapi import APIClient, UserServiceArgType
 
 
 async def main(host, action, *pairs):
@@ -22,8 +24,9 @@ async def main(host, action, *pairs):
         sys.exit(f"no action '{action}', the clock has: {', '.join(s.name for s in services)}")
     given = dict(p.split("=", 1) for p in pairs)
     # Home Assistant fills in an action's defaults; here anything left out is sent empty
-    data = {a.name: int(given.get(a.name, 0)) if a.name == "seconds" else given.get(a.name, "")
-            for a in service.args}
+    kinds = {UserServiceArgType.INT: int, UserServiceArgType.BOOL: lambda v: v in ("1", "true", "on"), UserServiceArgType.STRING: str}
+    empty = {UserServiceArgType.INT: -1 if action == "set_page" else 0, UserServiceArgType.BOOL: False, UserServiceArgType.STRING: ""}
+    data = {a.name: kinds[a.type](given[a.name]) if a.name in given else empty[a.type] for a in service.args}
     await cli.execute_service(service, data)
     await asyncio.sleep(0.5)
     await cli.disconnect()

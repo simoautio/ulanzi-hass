@@ -1,38 +1,85 @@
 import io
+import json
+from pathlib import Path
 
 import pytest
 from PIL import Image
 
-from app import MAX_PAGES, clean_pages, icon_hex
+from app import MAX_PAGES, SEP, Hub, clean_config, graph_heights, icon_frames, parse_bar
+from icons import BUILTIN
 
 
-def png(img):
+def image_bytes(frames, fmt="PNG", **kw):
     buf = io.BytesIO()
-    img.save(buf, "PNG")
+    frames[0].save(buf, fmt, save_all=len(frames) > 1, append_images=frames[1:], **kw)
     return buf.getvalue()
 
 
-def test_icon_hex():
+def test_icon_frames():
     img = Image.new("RGBA", (8, 8), (0, 0, 0, 0))  # transparent -> black
     img.putpixel((0, 0), (255, 0, 0, 255))
     img.putpixel((7, 7), (0, 0, 255, 255))
-    h = icon_hex(png(img))
-    assert len(h) == 8 * 8 * 3 * 2
-    assert h.startswith("ff0000") and h.endswith("0000ff")
-    assert h[6:12] == "000000"
-    assert len(icon_hex(png(Image.new("RGB", (40, 40), "white")))) == 384  # bigger images are scaled
+    h, ms = icon_frames(image_bytes([img]))
+    assert len(h) == 384 and ms == 0
+    assert h.startswith("ff0000") and h.endswith("0000ff") and h[6:12] == "000000"
+    assert len(icon_frames(image_bytes([Image.new("RGB", (40, 40), "white")]))[0]) == 384  # scaled down
+
+    gif = image_bytes([Image.new("RGB", (8, 8), c) for c in ("red", "lime", "blue")], "GIF", duration=200, loop=0)
+    h, ms = icon_frames(gif)
+    assert len(h) == 3 * 384 and ms == 200
+    assert h[:6] == "ff0000" and h[384:390] == "00ff00" and h[768:774] == "0000ff"
 
 
-def test_clean_pages():
-    (p,) = clean_pages([{"template": "{{ 1 }}", "icon": " 2355 ", "color": "#FF8800", "seconds": "9999"}])
-    assert p["icon"] == "2355" and p["color"] == "#ff8800" and p["seconds"] == 600 and p["id"]
+def test_builtin_icons():
+    assert len(BUILTIN) > 30 and all(len(h) == 384 for h in BUILTIN.values())
+
+
+def test_graph_heights():
+    assert graph_heights([], 0, 100, 4) == ""
+    assert graph_heights([(10, 5), (60, 5)], 0, 100, 4) == "4444"  # flat line sits in the middle
+    assert graph_heights([(60, 0), (90, 10)], 0, 100, 4) == "0018"  # no data yet, then low, then high
+    assert graph_heights([(0, 0), (99, 7), (100, 7), (999, 7)], 0, 100, 4) == "1118"  # quiet sensor holds its value
+
+
+def test_parse_bar():
+    assert [parse_bar(s) for s in ("42.4", "150", "-3", "", "soon")] == [42, 100, 0, -1, -1]
+
+
+def test_clean_config():
+    cfg = clean_config({"pages": [{"template": "{{ 1 }}", "icon": " b:sun ", "color": "#FF8800", "seconds": "9999"}]})
+    (p,) = cfg["pages"]
+    assert p["icon"] == "b:sun" and p["color"] == "#ff8800" and p["seconds"] == 600 and p["id"] and p["enabled"]
+    assert len(cfg["indicators"]) == 3
+    assert clean_config({"pages": [{"icon": "{{ 'b:sun' }}"}]})["pages"][0]["icon"] == "{{ 'b:sun' }}"
     for bad in (
-        {"not": "a list"},
-        [{"icon": "../etc"}],
-        [{"color": "red"}],
-        [{"seconds": "soon"}],
-        [{"id": "a"}, {"id": "a"}],
-        [{}] * (MAX_PAGES + 1),
+        ["not an object"],
+        {"pages": [{"icon": "../etc"}]},
+        {"pages": [{"color": "red"}]},
+        {"pages": [{"seconds": "soon"}]},
+        {"pages": [{"effect": "explode"}]},
+        {"pages": [{"graph_entity": "sensor.x; drop"}]},
+        {"pages": [{"id": "a"}, {"id": "a"}]},
+        {"pages": [{}] * (MAX_PAGES + 1)},
+        {"indicators": [{"color": "red"}]},
     ):
         with pytest.raises(ValueError):
-            clean_pages(bad)
+            clean_config(bad)
+
+
+def test_rendered(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.DATA", tmp_path)
+    hub = Hub("ulanzi")
+    page = clean_config({"pages": [{"icon": "{{ x }}", "color": "#111111", "bar": "{{ y }}"}]})["pages"][0]
+    assert hub.rendered(page, SEP.join(["21 °C ", "b:sun", "#FF0000", "55.5"])) == \
+        {"text": "21 °C", "icon": "b:sun", "color": "#ff0000", "bar": 56}
+    # junk from templates falls back to something safe
+    assert hub.rendered(page, SEP.join(["x", "<script>", "red", "many"])) == \
+        {"text": "x", "icon": "", "color": "#111111", "bar": -1}
+    fixed = clean_config({"pages": [{"icon": "2355"}]})["pages"][0]
+    assert hub.rendered(fixed, "hello")["icon"] == "2355" and hub.rendered(fixed, "hello")["bar"] == -1
+
+
+def test_font_export():
+    font = json.loads(Path(__file__).with_name("font.json").read_text())
+    assert all(ch in font for ch in "0123456789:äöåÄÖÅ°%")
+    assert font["1"]["a"] > 0 and font["1"]["rows"]

@@ -40,26 +40,43 @@ Use the action `esphome.ulanzi_notify`:
 action: esphome.ulanzi_notify
 data:
   message: Laundry done
+  icon: "b:washer"      # optional: a built-in icon, or a number used on one of the pages
   color: "#00ff88"      # optional
   seconds: 10           # optional
-  icon: "2355"          # optional, an icon number used on one of the pages
-  melody: "two:d=4,o=6,b=200:c,e"   # optional RTTTL tune
+  effect: rainbow       # optional: rainbow, blink or fade
+  hold: true            # optional: stays until the middle button or esphome.ulanzi_dismiss
+  melody: "ding:d=8,o=6,b=180:c,e,g"   # optional RTTTL tune
 ```
+
+`esphome.ulanzi_indicator` (`index` 1 to 3, `color`, `blink`) sets one of the three status
+lights on the right edge.
+
+## What it can show
+
+- Text from any entity or template, scrolling when it does not fit
+- 34 built-in pixel icons, any LaMetric icon by number, animated ones included
+- Progress bars and history graphs
+- Rainbow, blink and fade text; icon and colour that follow a template
+- Pages that only appear while a condition is true
+- A clock with a weekday bar, a slide between pages, three status lights
+- Messages with sound that can stay until dismissed
 
 ## On the clock
 
 Left and right buttons step through the pages, the middle button dismisses a message.
-The clock also gives Home Assistant: brightness, auto brightness, show clock, temperature,
-humidity, light level, battery and the three buttons.
+The clock also gives Home Assistant: display on/off, brightness, auto brightness, show
+clock, weekday bar, temperature, humidity, light level, battery and the three buttons.
 
-Tuning (max brightness, scroll speed, temperature offset, clock format) is at the top of
-`firmware/ulanzi.yaml`.
+Tuning (max brightness, scroll speed, slide speed, temperature offset, clock format) is at
+the top of `firmware/ulanzi.yaml`.
 
 ## Development
 
 ```sh
 .venv/bin/pip install aiohttp pillow pytest
 cd ulanzi_pages && ../.venv/bin/python -m pytest
+# after changing the font or its glyph list: esphome compile, then
+../.venv/bin/python ../firmware/export_font.py
 # run the add-on on your own machine against Home Assistant, then open http://127.0.0.1:8099
 HA_URL=http://homeassistant.local:8123 HA_TOKEN=<long-lived token> DATA_DIR=/tmp/ulanzi ../.venv/bin/python app.py
 ```

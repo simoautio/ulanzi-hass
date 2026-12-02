@@ -1,5 +1,5 @@
 name: Ulanzi Pages
-version: "0.1.1"
+version: "0.2.0"
 slug: ulanzi_pages
 description: Set up what the Ulanzi TC001 clock shows, from Home Assistant entities and templates
 arch:

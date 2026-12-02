@@ -5,151 +5,454 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ulanzi Pages</title>
 <style>
-  :root { color-scheme: light dark; font: 15px/1.4 system-ui, sans-serif; }
-  body { max-width: 60rem; margin: 0 auto; padding: 1rem; }
-  h1 { font-size: 1.3rem; margin: 0 0 .2rem; }
-  #state { opacity: .7; margin: 0 0 1rem; }
-  .page { border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: 8px;
-          padding: .7rem; margin-bottom: .7rem; display: grid; gap: .5rem; }
-  .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
-  label { display: flex; gap: .3rem; align-items: center; }
-  input, button { font: inherit; padding: .3rem .5rem; }
-  input.template { flex: 1 1 20rem; font-family: ui-monospace, monospace; }
-  input.entity { flex: 1 1 14rem; }
-  input.num { width: 5rem; }
-  img.icon { width: 32px; height: 32px; image-rendering: pixelated; background: #000; }
-  .value { font-family: ui-monospace, monospace; }
-  .error { color: #d33; }
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f3f4f6, #111318); --card: light-dark(#fff, #1c1f26); --line: light-dark(#d9dce3, #2e323c);
+    --text: light-dark(#1b1e24, #e7e9ee); --muted: light-dark(#667085, #98a0b0); --accent: #ff8a1f;
+    --danger: #e5484d; --ok: #2fbf71;
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); }
+  main { max-width: 62rem; margin: 0 auto; padding: 1rem 1rem 6rem; }
+  header { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; margin-bottom: 1rem; }
+  h1 { font-size: 1.35rem; margin: 0; }
+  h2 { font-size: 1.05rem; margin: 2rem 0 .2rem; }
+  .hint { color: var(--muted); margin: 0 0 .8rem; font-size: .92rem; }
+  .pill { font-size: .85rem; padding: .15rem .6rem; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
+  .pill::before { content: ""; display: inline-block; width: .55rem; height: .55rem; border-radius: 50%; margin-right: .4rem; background: var(--danger); }
+  .pill.ok::before { background: var(--ok); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: .9rem; margin-bottom: .8rem; }
+  .card.off { opacity: .55; }
+  .top { display: flex; gap: 1rem; flex-wrap: wrap; align-items: flex-start; }
+  .screen { background: #000; border-radius: 10px; padding: 8px; border: 2px solid #33363d; line-height: 0; flex: none; }
+  .screen canvas { width: 256px; height: 64px; max-width: 100%; image-rendering: pixelated; }
+  .fields { flex: 1 1 22rem; display: grid; gap: .55rem; min-width: 0; }
+  .row { display: flex; flex-wrap: wrap; gap: .5rem .7rem; align-items: center; }
+  label { display: inline-flex; gap: .35rem; align-items: center; color: var(--muted); font-size: .9rem; }
+  label.stack { display: grid; gap: .2rem; flex: 1 1 16rem; }
+  input, select, button { font: inherit; color: var(--text); }
+  input[type=text], input[type=number], select {
+    background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: .35rem .5rem; min-width: 0; }
+  input.wide { flex: 1 1 14rem; width: 100%; }
+  input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .88rem; }
+  input.num { width: 4.6rem; }
+  input[type=color] { width: 2.2rem; height: 2rem; padding: 0; border: 1px solid var(--line); border-radius: 7px; background: none; }
+  button { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: .35rem .7rem; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .4; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #1b1200; font-weight: 600; }
+  button.ghost { border-color: transparent; background: none; }
+  button.danger:hover { border-color: var(--danger); color: var(--danger); }
+  button.icon { padding: 3px; line-height: 0; background: #000; border-radius: 7px; }
+  button.icon canvas { width: 32px; height: 32px; image-rendering: pixelated; }
+  button.icon.empty { background: var(--bg); width: 40px; height: 40px; line-height: 1; color: var(--muted); }
   .spacer { flex: 1; }
-  #msg { margin-left: .5rem; }
+  .status { font-size: .88rem; color: var(--muted); font-family: ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
+  .status.error { color: var(--danger); }
+  details { border-top: 1px dashed var(--line); padding-top: .5rem; }
+  summary { cursor: pointer; color: var(--muted); font-size: .9rem; }
+  details .fields { margin-top: .6rem; }
+  .presets { display: flex; flex-wrap: wrap; gap: .5rem; }
+  .bar { position: fixed; left: 0; right: 0; bottom: 0; background: var(--card); border-top: 1px solid var(--line);
+         padding: .7rem 1rem; display: flex; gap: .8rem; align-items: center; justify-content: center; }
+  .bar .msg.error { color: var(--danger); }
+  dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--text); padding: 1rem; max-width: 30rem; }
+  dialog::backdrop { background: #0008; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, 44px); gap: 6px; margin: .7rem 0; }
+  .grid button.icon { width: 44px; height: 44px; }
+  code { background: var(--bg); padding: 0 .25rem; border-radius: 4px; font-size: .88em; }
+  a { color: var(--accent); }
 </style>
 </head>
 <body>
-<h1>Ulanzi Pages</h1>
-<p id="state">Loading…</p>
+<main>
+<header>
+  <h1>Ulanzi Pages</h1>
+  <span id="state" class="pill">Loading…</span>
+</header>
+
+<h2>Pages</h2>
+<p class="hint">The clock rotates through these in order. The picture shows what each one looks like on the clock.</p>
 <div id="pages"></div>
-<div class="row">
-  <button id="add">Add page</button>
-  <button id="save">Save and send to clock</button>
-  <span id="msg" role="status"></span>
+<div class="card">
+  <div class="row"><strong>Add a page</strong><span class="hint" id="count" style="margin:0"></span></div>
+  <div class="presets" id="presets" style="margin-top:.6rem"></div>
 </div>
-<p>
-  The text is a Home Assistant template. Pick an entity to fill one in, or write your own.
-  A page whose text comes out empty is skipped, so
+
+<h2>Status lights</h2>
+<p class="hint">Three small lights on the right edge of the clock, shown on top of every page.
+  A light is on while its template gives something other than empty, <code>off</code>, <code>false</code> or <code>0</code>.</p>
+<div class="card" id="indicators"></div>
+
+<h2>Send a message</h2>
+<p class="hint">Shows right away, on top of the pages. Automations do the same with the action <code id="action">esphome.ulanzi_notify</code>.</p>
+<div class="card" id="notify"></div>
+
+<p class="hint">
+  Text is a Home Assistant template; plain text works too. A page whose text comes out empty is skipped, so
   <code>{{ 'Laundry done' if is_state('sensor.washer', 'done') }}</code> only shows when true.
-  Icons are <a href="https://developer.lametric.com/icons" target="_blank" rel="noopener">LaMetric icon</a> numbers.
+  Icon numbers come from the <a href="https://developer.lametric.com/icons" target="_blank" rel="noopener">LaMetric gallery</a>.
 </p>
+</main>
+
+<div class="bar">
+  <span class="msg" id="msg" role="status"></span>
+  <button class="primary" id="save">Save and send to clock</button>
+</div>
+
+<dialog id="picker">
+  <div class="row"><strong>Choose an icon</strong><span class="spacer"></span><button id="pick-close">Close</button></div>
+  <div class="grid" id="pick-grid"></div>
+  <div class="row">
+    <label>LaMetric number <input type="text" class="num" id="pick-num" inputmode="numeric"></label>
+    <button id="pick-num-ok">Use</button>
+    <button id="pick-none">No icon</button>
+  </div>
+</dialog>
 <datalist id="entities"></datalist>
 
 <script>
 // Relative URLs only: the page is served under HA's ingress path.
-const ICON_URL = "https://developer.lametric.com/content/apps/icon_thumbs/";
-let pages = [], maxPages = 16;
+const W = 32, H = 8, ICON_W = 9, CELL = 8;
+const SCROLL_MS = 60, TEXT_Y = 1;   // firmware defaults (scroll_ms_per_px, text_y in ulanzi.yaml)
 const $ = id => document.getElementById(id);
+let cfg = { pages: [], indicators: [], max_pages: 16 }, font = {}, icons = {}, entities = [], dirty = false;
+const note = { message: "Hello!", icon: "b:bell", color: "#ffffff", effect: "", hold: false, melody: "" };
 
 function el(tag, props = {}, ...children) {
   const e = Object.assign(document.createElement(tag), props);
-  e.append(...children);
+  e.append(...children.filter(c => c != null));
   return e;
 }
-
 async function api(method, path, body) {
-  const r = await fetch(path, { method, headers: body ? { "Content-Type": "application/json" } : {},
-                               body: body && JSON.stringify(body) });
+  const r = await fetch(path, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body && JSON.stringify(body) });
   if (!r.ok) throw new Error(await r.text() || r.statusText);
   return r.headers.get("Content-Type")?.includes("json") ? r.json() : null;
 }
+const isTemplate = s => /\{\{|\{%/.test(s || "");
+const say = (text, error) => { $("msg").textContent = text; $("msg").className = "msg" + (error ? " error" : ""); };
+const fail = e => say(e.message, true);
+function touch() { dirty = true; say("Unsaved changes"); }
 
+// ---------- icons ----------
+function frames(hex) {
+  const out = [];
+  for (let f = 0; f < hex.length; f += 384) {
+    const px = [];
+    for (let i = 0; i < 64; i++) px.push([0, 2, 4].map(k => parseInt(hex.substr(f + i * 6 + k, 2), 16)));
+    out.push(px);
+  }
+  return out;
+}
+function icon(id) {  // null while a numbered icon is still loading or does not exist
+  if (!id) return null;
+  if (!(id in icons) && /^\d{1,8}$/.test(id)) {
+    icons[id] = null;
+    api("GET", "api/icon/" + id).then(d => { icons[id] = { frames: frames(d.hex), ms: d.ms }; refreshIconButtons(); }).catch(() => {});
+  }
+  return icons[id] || null;
+}
+function iconButton(get, set) {
+  const b = el("button", { className: "icon", title: "Choose icon", ariaLabel: "Choose icon", onclick: () => pickIcon(id => { set(id); paint(); }) });
+  const paint = () => {
+    const ic = icon(get());
+    b.classList.toggle("empty", !ic);
+    if (!ic) return b.replaceChildren(isTemplate(get()) ? "{…}" : "＋");
+    const c = el("canvas", { width: 8, height: 8 }), g = c.getContext("2d");
+    ic.frames[0].forEach((p, i) => { g.fillStyle = `rgb(${p})`; g.fillRect(i % 8, i >> 3, 1, 1); });
+    b.replaceChildren(c);
+  };
+  b.repaint = paint;
+  paint();
+  return b;
+}
+const refreshIconButtons = () => document.querySelectorAll("button.icon").forEach(b => b.repaint?.());
+let onPick = null;
+function pickIcon(cb) { onPick = cb; $("pick-num").value = ""; $("picker").showModal(); }
+function picked(id) { $("picker").close(); onPick?.(id); }
+$("pick-close").onclick = () => $("picker").close();
+$("pick-none").onclick = () => picked("");
+$("pick-num-ok").onclick = () => { const v = $("pick-num").value.trim(); if (/^\d{1,8}$/.test(v)) picked(v); };
+
+// ---------- the clock's drawing, mirrored from firmware/pages.h (draw_page) ----------
+const rgb = hex => [1, 3, 5].map(i => parseInt(hex.substr(i, 2), 16));
+function hue(h) {
+  h = ((h % 360) + 360) % 360;
+  const f = n => { const k = (n + h / 60) % 6; return Math.round(255 * (1 - Math.max(0, Math.min(k, 4 - k, 1)))); };
+  return [f(5), f(3), f(1)];
+}
+const chars = s => [...s];
+const adv = ch => (font[ch] || font["?"] || { a: 4 }).a;
+const textWidth = s => chars(s).reduce((w, ch) => w + adv(ch), 0);
+function put(buf, x, y, c) { if (x >= 0 && x < W && y >= 0 && y < H) buf[y * W + x] = c; }
+function rect(buf, x, y, w, h, c) { for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) put(buf, x + i, y + j, c); }
+function glyph(buf, x, y, ch, c) {
+  const g = font[ch];
+  if (g) g.rows.forEach((row, j) => { for (let i = 0; i < row.length; i++) if (row[i] === "1") put(buf, x + g.x + i, y + g.y + j, c); });
+  return adv(ch);
+}
+function printText(buf, x, y, p, elapsed) {
+  if (p.effect === "blink" && Math.floor(elapsed / 500) % 2) return;
+  let c = p.color;
+  if (p.effect === "fade") {
+    const phase = (elapsed % 2000) / 1000, f = 0.15 + 0.85 * (phase < 1 ? 1 - phase : phase - 1);
+    c = c.map(v => Math.round(v * f));
+  }
+  chars(p.text).forEach((ch, n) => { x += glyph(buf, x, y, ch, p.effect === "rainbow" ? hue(elapsed / 8 + n * 30) : c); });
+}
+// p: {text, icon, color:[r,g,b], bar, graph, effect}. Returns how long one pass takes (ms) if the text scrolls.
+function drawPage(buf, p, elapsed) {
+  const ic = icon(p.icon), x0 = ic ? ICON_W : 0, avail = W - x0;
+  let cycle = 0;
+  if (p.graph) {
+    const n = p.graph.length, skip = Math.max(0, n - avail);
+    for (let i = skip; i < n; i++) { const h = +p.graph[i]; if (h > 0) rect(buf, W - (n - i), H - h, 1, h, p.color); }
+  } else {
+    const w = textWidth(p.text), y = p.bar >= 0 ? TEXT_Y - 1 : TEXT_Y;
+    if (w <= avail) printText(buf, x0 + ((avail - w + 1) >> 1), y, p, elapsed);
+    else { cycle = (avail + w) * SCROLL_MS; printText(buf, W - Math.floor((elapsed % cycle) / SCROLL_MS), y, p, elapsed); }
+    if (p.bar >= 0) {
+      rect(buf, x0, H - 1, avail, 1, [40, 40, 40]);
+      rect(buf, x0, H - 1, Math.round(avail * p.bar / 100), 1, p.color);
+    }
+  }
+  if (ic) {
+    const f = ic.frames[ic.ms ? Math.floor(elapsed / ic.ms) % ic.frames.length : 0];
+    rect(buf, 0, 0, x0, H, null);
+    f.forEach((c, i) => put(buf, i % 8, i >> 3, c));
+  }
+  return cycle;
+}
+const DOTS = [[[31, 0], [30, 0], [31, 1]], [[31, 3], [31, 4]], [[31, 7], [30, 7], [31, 6]]];
+function drawIndicators(buf, t) {
+  cfg.indicators.forEach((ind, i) => {
+    if (ind.on && !(ind.blink && Math.floor(t / 500) % 2)) DOTS[i].forEach(([x, y]) => put(buf, x, y, rgb(ind.color)));
+  });
+}
+function show(canvas, buf) {
+  const g = canvas.getContext("2d");
+  g.fillStyle = "#000"; g.fillRect(0, 0, canvas.width, canvas.height);
+  for (let i = 0; i < W * H; i++) {
+    const c = buf[i];
+    g.fillStyle = c ? `rgb(${c})` : "#17181c";
+    g.fillRect((i % W) * CELL, Math.floor(i / W) * CELL, CELL - 1, CELL - 1);
+  }
+}
+const screen = () => el("div", { className: "screen" }, el("canvas", { width: W * CELL, height: H * CELL }));
+
+// What the preview of a page shows: typed values where they are fixed, last rendered values for templates.
+const SAMPLE_GRAPH = "12234456677887665443322";
+function previewOf(p) {
+  const s = p.state || {};
+  return {
+    text: isTemplate(p.template) ? (s.text ?? "") : p.template,
+    icon: isTemplate(p.icon) ? (s.icon || "") : p.icon,
+    color: rgb(p.color_template.trim() && s.color ? s.color : p.color),
+    bar: p.bar.trim() ? (s.bar >= 0 ? s.bar : 50) : -1,
+    graph: p.graph_entity ? (s.graph || SAMPLE_GRAPH) : "",
+    effect: p.effect,
+  };
+}
+const previews = [];  // {canvas, get}
+const t0 = performance.now();
+function animate(now) {
+  const t = now - t0;
+  for (const pv of previews) {
+    const buf = new Array(W * H).fill(null);
+    drawPage(buf, pv.get(), t);
+    if (pv.indicators) drawIndicators(buf, t);
+    show(pv.canvas, buf);
+  }
+  requestAnimationFrame(animate);
+}
+
+// ---------- pages ----------
 function statusText(p) {
-  if (p.error) return "Error: " + p.error;
-  if (p.value === undefined) return "";
-  return p.value === "" ? "(empty, skipped)" : "Now: " + p.value;
+  const s = p.state || {};
+  if (!p.enabled) return "Switched off";
+  if (s.error) return "Error: " + s.error;
+  if (p.graph_entity) return s.graph ? `Graph of the last ${p.graph_hours} h` : "Graph: no data yet (save, then give it a moment)";
+  if (!isTemplate(p.template)) return "";
+  if (s.text === undefined) return dirty ? "Save to see the value" : "";
+  return s.text === "" ? "Empty right now, so the clock skips this page" : "Now: " + s.text;
 }
-
+function entityInput(placeholder, onpick) {
+  return el("input", { type: "text", className: "wide", placeholder, ariaLabel: placeholder, autocomplete: "off",
+    onfocus: e => e.target.setAttribute("list", "entities"),
+    onchange: e => { const v = e.target.value.trim(); if (!v) return; e.target.value = ""; onpick(v); } });
+}
+function field(label, input) { return el("label", { className: "stack" }, label, input); }
+function text(p, key, placeholder, cls = "wide mono") {
+  return el("input", { type: "text", className: cls, value: p[key], placeholder, spellcheck: false,
+    oninput: e => { p[key] = e.target.value; touch(); renderStatus(); } });
+}
+function renderStatus() {
+  document.querySelectorAll("#pages .card").forEach((card, i) => {
+    const p = cfg.pages[i], st = card.querySelector(".status");
+    if (!p || !st) return;
+    st.textContent = statusText(p);
+    st.className = "status" + (p.state?.error && p.enabled ? " error" : "");
+  });
+}
 function render() {
-  $("pages").replaceChildren(...pages.map((p, i) => {
-    const icon = el("img", { className: "icon", alt: "", hidden: !p.icon, src: p.icon ? ICON_URL + p.icon : "" });
-    const template = el("input", { className: "template", value: p.template, placeholder: "{{ states('sensor.x', with_unit=True) }}",
-      ariaLabel: "Template", oninput: e => p.template = e.target.value });
-    const move = d => { pages.splice(i + d, 0, pages.splice(i, 1)[0]); render(); };
-    return el("div", { className: "page" },
-      el("div", { className: "row" },
-        el("input", { className: "entity", placeholder: "Pick an entity…", ariaLabel: "Entity", onchange: e => {
-          if (!e.target.value) return;
-          p.template = template.value = `{{ states('${e.target.value}', with_unit=True) }}`;
-          e.target.value = "";
-        } }, ),
-        template),
-      el("div", { className: "row" },
-        icon,
-        el("label", {}, "Icon", el("input", { className: "num", inputMode: "numeric", value: p.icon, oninput: e => {
-          p.icon = e.target.value.trim();
-          icon.hidden = !/^\d+$/.test(p.icon);
-          if (!icon.hidden) icon.src = ICON_URL + p.icon;
-        } })),
-        el("label", {}, "Colour", el("input", { type: "color", value: p.color, oninput: e => p.color = e.target.value })),
-        el("label", {}, "Seconds", el("input", { className: "num", type: "number", min: 1, max: 600, value: p.seconds,
-          oninput: e => p.seconds = +e.target.value })),
-        el("span", { className: "spacer" }),
-        el("button", { textContent: "↑", ariaLabel: "Move up", disabled: i === 0, onclick: () => move(-1) }),
-        el("button", { textContent: "↓", ariaLabel: "Move down", disabled: i === pages.length - 1, onclick: () => move(1) }),
-        el("button", { textContent: "Show now", disabled: !p.id, onclick: () => api("POST", `api/pages/${p.id}/show`).catch(fail) }),
-        el("button", { textContent: "Delete", onclick: () => { pages.splice(i, 1); render(); } })),
-      el("div", { className: "value" + (p.error ? " error" : ""), textContent: statusText(p) }));
+  previews.length = 0;
+  $("pages").replaceChildren(...cfg.pages.map((p, i) => {
+    const scr = screen();
+    previews.push({ canvas: scr.firstChild, get: () => previewOf(p), indicators: true });
+    const move = d => { cfg.pages.splice(i + d, 0, cfg.pages.splice(i, 1)[0]); touch(); render(); };
+    const template = text(p, "template", "Text or template, e.g. {{ states('sensor.x', with_unit=True) }}");
+    const more = el("details", { open: !!(p._open || p.bar || p.graph_entity || p.color_template || isTemplate(p.icon)) },
+      el("summary", {}, "Progress bar, graph, changing icon and colour"),
+      el("div", { className: "fields" },
+        field("Progress bar, 0 to 100 (template). Drawn on the bottom row.", text(p, "bar", "{{ states('sensor.washer_progress') }}")),
+        el("div", { className: "row" },
+          field("Graph of this entity's history, shown instead of the text", (() => {
+            const inp = text(p, "graph_entity", "sensor.outdoor_temperature");
+            inp.onfocus = () => inp.setAttribute("list", "entities");
+            return inp; })()),
+          el("label", {}, "Hours", el("input", { type: "number", className: "num", min: 1, max: 168, value: p.graph_hours,
+            oninput: e => { p.graph_hours = +e.target.value; touch(); } }))),
+        field("Icon from a template (overrides the icon above). Must give b:name or a number.",
+          el("input", { type: "text", className: "wide mono", value: isTemplate(p.icon) ? p.icon : "", spellcheck: false,
+            placeholder: "{{ 'b:sun' if is_state('sun.sun', 'above_horizon') else 'b:moon' }}",
+            oninput: e => { p.icon = e.target.value; touch(); refreshIconButtons(); } })),
+        field("Colour from a template (overrides the colour above). Must give #rrggbb.",
+          text(p, "color_template", "{{ '#ff3030' if states('sensor.x') | float(0) > 25 else '#30a0ff' }}"))));
+    return el("div", { className: "card" + (p.enabled ? "" : " off") },
+      el("div", { className: "top" },
+        scr,
+        el("div", { className: "fields" },
+          el("div", { className: "row" },
+            entityInput("Pick an entity…", id => {
+              p.template = template.value = `{{ states('${id}', with_unit=True) }}`;
+              if (p.bar.trim()) p.bar = `{{ states('${id}') }}`;
+              if (p.graph_entity || p._graph) p.graph_entity = id;
+              touch(); render();
+            }),
+            el("label", { title: "Pages that are off stay here but are not shown" },
+              el("input", { type: "checkbox", checked: p.enabled, onchange: e => { p.enabled = e.target.checked; touch(); render(); } }), "On")),
+          template,
+          el("div", { className: "row" },
+            iconButton(() => p.icon, id => { p.icon = id; touch(); }),
+            el("label", {}, "Colour", el("input", { type: "color", value: p.color, oninput: e => { p.color = e.target.value; touch(); } })),
+            el("label", {}, "Effect", el("select", { onchange: e => { p.effect = e.target.value; touch(); } },
+              ...[["", "None"], ["rainbow", "Rainbow"], ["blink", "Blink"], ["fade", "Fade"]].map(([v, t]) => el("option", { value: v, textContent: t, selected: p.effect === v })))),
+            el("label", {}, "Seconds", el("input", { type: "number", className: "num", min: 1, max: 600, value: p.seconds,
+              oninput: e => { p.seconds = +e.target.value; touch(); } })),
+            el("span", { className: "spacer" }),
+            el("button", { textContent: "↑", ariaLabel: "Move up", disabled: i === 0, onclick: () => move(-1) }),
+            el("button", { textContent: "↓", ariaLabel: "Move down", disabled: i === cfg.pages.length - 1, onclick: () => move(1) }),
+            el("button", { textContent: "Show now", disabled: !p.id || !p.enabled, title: p.id ? "" : "Save first",
+              onclick: () => api("POST", `api/pages/${p.id}/show`).catch(fail) }),
+            el("button", { className: "danger", textContent: "Delete", onclick: () => { cfg.pages.splice(i, 1); touch(); render(); } })),
+          el("div", { className: "status" }))),
+      more);
   }));
-  $("add").disabled = pages.length >= maxPages;
+  if (previews.notify) previews.push(previews.notify);
+  $("count").textContent = `${cfg.pages.length} of ${cfg.max_pages}`;
+  document.querySelectorAll("#presets button").forEach(b => b.disabled = cfg.pages.length >= cfg.max_pages);
+  renderStatus();
 }
 
+// ---------- presets ----------
+const blank = () => ({ id: "", enabled: true, template: "", icon: "", color: "#ffffff", color_template: "", seconds: 5,
+                       bar: "", effect: "", graph_entity: "", graph_hours: 24, state: {} });
+const firstEntity = prefix => entities.find(e => e.id.startsWith(prefix))?.id;
+const WEATHER_ICONS = "{'sunny':'b:sun','clear-night':'b:moon','partlycloudy':'b:partly','cloudy':'b:cloud','rainy':'b:rain','pouring':'b:rain','snowy':'b:snow','snowy-rainy':'b:snow','lightning':'b:thunder','lightning-rainy':'b:thunder','fog':'b:fog','windy':'b:wind','windy-variant':'b:wind'}";
+const PRESETS = [
+  ["Entity value", () => ({ icon: "b:thermometer", _focus: true })],
+  ["Plain text", () => ({ template: "Hello" })],
+  ["Date", () => ({ template: "{{ now().strftime('%-d.%-m.') }}", icon: "b:calendar" })],
+  ["Weather", () => { const w = firstEntity("weather.") || "weather.home"; return {
+      template: `{{ state_attr('${w}', 'temperature') | round(0) | int }}°`,
+      icon: `{{ ${WEATHER_ICONS}.get(states('${w}'), 'b:cloud') }}`, color: "#ffd21e" }; }],
+  ["Progress bar", () => ({ template: "{{ states('sensor.pick_one') }} %", bar: "{{ states('sensor.pick_one') }}", icon: "b:washer", color: "#38d6ff", _open: true })],
+  ["History graph", () => ({ graph_entity: "", _graph: true, _open: true, icon: "b:thermometer", color: "#2ee66b", seconds: 8 })],
+  ["Shown only when…", () => ({ template: "{{ 'Door open' if is_state('binary_sensor.pick_one', 'on') }}", icon: "b:door", color: "#ff7a00", effect: "blink" })],
+  ["Rainbow text", () => ({ template: "Hello!", effect: "rainbow" })],
+];
+$("presets").append(...PRESETS.map(([name, make]) => el("button", { textContent: name, onclick: () => {
+  cfg.pages.push({ ...blank(), ...make() }); touch(); render();
+  const card = $("pages").lastElementChild; card.scrollIntoView({ behavior: "smooth", block: "center" });
+  card.querySelector("input[type=text]").focus();
+} })));
+
+// ---------- status lights ----------
+function renderIndicators() {
+  const names = ["Top", "Middle", "Bottom"];
+  $("indicators").replaceChildren(...cfg.indicators.map((ind, i) => el("div", { className: "row", style: "margin:.3rem 0" },
+    el("strong", { style: "width:4rem" }, names[i]),
+    el("input", { type: "text", className: "wide mono", value: ind.template, spellcheck: false,
+      placeholder: ["{{ is_state('binary_sensor.front_door', 'on') }}", "{{ states('sensor.unread_mail') | int(0) > 0 }}", "{{ is_state('alarm_control_panel.home', 'armed_away') }}"][i],
+      oninput: e => { ind.template = e.target.value; touch(); } }),
+    el("input", { type: "color", value: ind.color, ariaLabel: "Colour", oninput: e => { ind.color = e.target.value; touch(); } }),
+    el("label", {}, el("input", { type: "checkbox", checked: ind.blink, onchange: e => { ind.blink = e.target.checked; touch(); } }), "Blink"))));
+}
+
+// ---------- message ----------
+function renderNotify() {
+  const scr = screen();
+  previews.notify = { canvas: scr.firstChild, get: () => ({ text: note.message, icon: note.icon, color: rgb(note.color), bar: -1, graph: "", effect: note.effect }) };
+  $("notify").replaceChildren(el("div", { className: "top" }, scr, el("div", { className: "fields" },
+    el("input", { type: "text", className: "wide", value: note.message, ariaLabel: "Message", oninput: e => note.message = e.target.value }),
+    el("div", { className: "row" },
+      iconButton(() => note.icon, id => note.icon = id),
+      el("label", {}, "Colour", el("input", { type: "color", value: note.color, oninput: e => note.color = e.target.value })),
+      el("label", {}, "Effect", el("select", { onchange: e => note.effect = e.target.value },
+        ...[["", "None"], ["rainbow", "Rainbow"], ["blink", "Blink"], ["fade", "Fade"]].map(([v, t]) => el("option", { value: v, textContent: t })))),
+      el("label", { title: "Stays until dismissed here or with the clock's middle button" },
+        el("input", { type: "checkbox", onchange: e => note.hold = e.target.checked }), "Keep until dismissed"),
+      el("label", {}, el("input", { type: "checkbox", onchange: e => note.melody = e.target.checked ? "ding:d=8,o=6,b=180:c,e,g" : "" }), "Sound")),
+    el("div", { className: "row" },
+      el("button", { className: "primary", textContent: "Send", onclick: () => api("POST", "api/notify", note).then(() => say("Message sent")).catch(fail) }),
+      el("button", { textContent: "Dismiss", onclick: () => api("POST", "api/dismiss").catch(fail) })))));
+}
+
+// ---------- load, save, poll ----------
 function header(d) {
-  maxPages = d.max_pages;
-  $("state").textContent = `Clock: ${d.device} · ` + (d.connected ? "connected to Home Assistant" : "not connected to Home Assistant");
+  $("state").textContent = `${d.device} · ` + (d.connected ? "connected to Home Assistant" : "not connected to Home Assistant");
+  $("state").className = "pill" + (d.connected ? " ok" : "");
+  $("action").textContent = `esphome.${d.device}_notify`;
 }
-
-const fail = e => { $("msg").textContent = e.message; $("msg").className = "error"; };
-
-async function load() {
-  const d = await api("GET", "api/pages");
-  header(d);
-  pages = d.pages;
-  render();
-}
-
-$("add").onclick = () => { pages.push({ id: "", template: "", icon: "", color: "#ffffff", seconds: 5 }); render(); };
-
+function adopt(d) { cfg = d; header(d); render(); renderIndicators(); }
 $("save").onclick = async () => {
   try {
-    const d = await api("PUT", "api/pages", pages.map(({ id, template, icon, color, seconds }) => ({ id, template, icon, color, seconds })));
-    header(d);
-    pages = d.pages;
-    render();
-    $("msg").textContent = "Saved";
-    $("msg").className = "";
-    setTimeout(load, 1500);  // rendered values arrive a moment after saving
+    const keep = ({ state, _open, _graph, _focus, ...p }) => p;
+    adopt(await api("PUT", "api/config", { pages: cfg.pages.map(keep), indicators: cfg.indicators.map(({ on, ...i }) => i) }));
+    dirty = false; say("Saved and sent");
   } catch (e) { fail(e); }
 };
-
-// Refresh the "Now:" lines without touching what is being edited.
-setInterval(async () => {
+setInterval(async () => {  // fresh values, without touching what is being edited
   try {
-    const d = await api("GET", "api/pages");
+    const d = await api("GET", "api/config");
     header(d);
-    const byId = Object.fromEntries(d.pages.map(p => [p.id, p]));
-    document.querySelectorAll(".page").forEach((row, i) => {
-      const s = byId[pages[i]?.id];
-      if (!s) return;
-      pages[i].value = s.value; pages[i].error = s.error;
-      const v = row.querySelector(".value");
-      v.textContent = statusText(s);
-      v.className = "value" + (s.error ? " error" : "");
-    });
-  } catch { /* shown on next successful poll */ }
-}, 5000);
+    const byId = Object.fromEntries(d.pages.map(p => [p.id, p.state]));
+    cfg.pages.forEach(p => { if (p.id && byId[p.id]) p.state = byId[p.id]; });
+    d.indicators.forEach((ind, i) => { if (cfg.indicators[i]) cfg.indicators[i].on = ind.on; });
+    renderStatus(); refreshIconButtons();
+  } catch { /* the pill updates on the next successful poll */ }
+}, 3000);
+window.addEventListener("beforeunload", e => { if (dirty) e.preventDefault(); });
 
-load().catch(fail);
-api("GET", "api/entities").then(list =>
-  $("entities").replaceChildren(...list.map(e => el("option", { value: e.id, label: e.name })))
-).catch(() => {});
-document.addEventListener("focusin", e => { if (e.target.classList?.contains("entity")) e.target.setAttribute("list", "entities"); });
+(async () => {
+  const [f, builtin, d] = await Promise.all([api("GET", "api/font"), api("GET", "api/icons"), api("GET", "api/config")]);
+  font = f;
+  for (const [id, hex] of Object.entries(builtin)) icons[id] = { frames: frames(hex), ms: 0 };
+  $("pick-grid").append(...Object.keys(builtin).map(id => {
+    const b = iconButton(() => id, () => {});
+    b.title = id; b.ariaLabel = id; b.onclick = () => picked(id);
+    return b;
+  }));
+  adopt(d);
+  renderNotify();
+  previews.push(previews.notify);
+  requestAnimationFrame(animate);
+  api("GET", "api/entities").then(list => {
+    entities = list;
+    $("entities").replaceChildren(...list.map(e => el("option", { value: e.id, label: e.name })));
+  }).catch(() => {});
+})().catch(fail);
 </script>
 </body>
 </html>
