@@ -51,24 +51,36 @@ data:
 `esphome.ulanzi_indicator` (`index` 1 to 3, `color`, `blink`) sets one of the three status
 lights on the right edge.
 
-## What it can show
+## What it can do
 
-- Text from any entity or template, scrolling when it does not fit
+Modelled on the feature set of [AWTRIX NG](https://github.com/Blueforcer/awtrix-ng), written
+independently for ESPHome (none of its code is used).
+
+- Text from any entity or template, scrolling when it does not fit; single words in their
+  own colour, gradients, rainbow, blink and fade
 - 34 built-in pixel icons, any LaMetric icon by number, animated ones included
-- Progress bars and history graphs
-- Rainbow, blink and fade text; icon and colour that follow a template
-- Pages that only appear while a condition is true
-- A clock with a weekday bar, a slide between pages, three status lights
-- Messages with sound that can stay until dismissed
+- Progress bars, history graphs as bars or a line, free drawing with pixels, lines,
+  rectangles, circles and text
+- Weather overlays (snow, rain, drizzle, storm, thunder, frost) and animated backgrounds
+  (plasma, colour waves, checkerboard, matrix, stars, ripple, radar)
+- Five clock faces: time, two calendar styles, big digits, binary; weekday bar; blinking colon
+- Own date, temperature, humidity and battery pages that work without Home Assistant
+- 14 transitions between pages, or a random one each time
+- Pages that only appear while a condition is true; icon and colour that follow a template
+- Messages that queue, with sound, that can stay until dismissed, replace the one
+  showing, or wake a display that is off
+- Three status lights, mood light, night mode with its own brightness, automatic brightness
+- A live LED preview of every page in the add-on
 
 ## On the clock
 
-Left and right buttons step through the pages, the middle button dismisses a message.
-The clock also gives Home Assistant: display on/off, brightness, auto brightness, show
-clock, weekday bar, temperature, humidity, light level, battery and the three buttons.
+Left and right buttons step through the pages. The middle button dismisses a message, or
+holds the current page; pressed twice it switches the display off or on.
 
-Tuning (max brightness, scroll speed, slide speed, temperature offset, clock format) is at
-the top of `firmware/ulanzi.yaml`.
+All settings are entities on the device in Home Assistant, and are also shown in the add-on.
+
+Tuning that needs a rebuild (max brightness, temperature offset, light sensor range) is
+at the top of `firmware/ulanzi.yaml`.
 
 ## Development
 
@@ -77,6 +89,8 @@ the top of `firmware/ulanzi.yaml`.
 cd ulanzi_pages && ../.venv/bin/python -m pytest
 # after changing the font or its glyph list: esphome compile, then
 ../.venv/bin/python ../firmware/export_font.py
+# after changing icons.py:
+../.venv/bin/python ../firmware/export_icons.py
 # run the add-on on your own machine against Home Assistant, then open http://127.0.0.1:8099
 HA_URL=http://homeassistant.local:8123 HA_TOKEN=<long-lived token> DATA_DIR=/tmp/ulanzi ../.venv/bin/python app.py
 ```

@@ -30,6 +30,11 @@ Add a page with one of the buttons under **Add a page**:
 | History graph | Bar graph of an entity's last hours |
 | Shown only when… | A page that appears only while a condition is true |
 | Rainbow text | Text in moving rainbow colours |
+| Two colours | Single words in their own colour |
+| Gradient text | Text fading from one colour to another |
+| Snowy | A value with falling snow behind it |
+| Matrix background | Text on an animated background |
+| Drawing | Shapes and text placed by coordinates |
 
 Then press **Save and send to clock**.
 
@@ -42,11 +47,23 @@ Each page has:
 - **Colour**, **Effect** (rainbow, blink, fade) and **Seconds**.
 - **On**: untick to keep a page without showing it.
 
-Under "Progress bar, graph, changing icon and colour":
+Colour single words by writing `[#ff0000]` before them and `[#]` after:
+`In [#2ee66b]12 W[#] Out [#ff2a2a]340 W`.
 
+Under **More**:
+
+- **Overlay**: snow, rain, drizzle, storm, thunder or frost behind the text.
+- **Animated background**: plasma, colour waves, checkerboard, matrix, stars, ripple or radar.
+- **Gradient to** and **Background**: tick to switch on, then pick the colour.
+- **Text pushes icon out**: long text pushes the icon off the edge instead of sliding under it.
 - **Progress bar**: a template that gives 0 to 100.
-- **Graph**: an entity and how many hours back. The graph replaces the text and is
-  refreshed every 5 minutes. Lowest value is 1 pixel high, highest is 8.
+- **Graph**: an entity and how many hours back, as bars or a line. The graph replaces the
+  text and is refreshed every 5 minutes. Lowest value is 1 pixel high, highest is 8.
+- **Drawing**: commands separated by `;`, drawn behind the text. May be a template.
+  `p,x,y,colour` pixel · `l,x0,y0,x1,y1,colour` line · `r,x,y,w,h,colour` rectangle ·
+  `f,x,y,w,h,colour` filled rectangle · `c,x,y,radius,colour` circle ·
+  `d,x,y,radius,colour` filled circle · `t,x,y,text,colour` text. x runs 0 to 31 from the
+  left, y 0 to 7 from the top.
 - **Icon from a template**: must give `b:name` (a built-in icon) or a LaMetric number.
 - **Colour from a template**: must give `#rrggbb`.
 
@@ -55,8 +72,23 @@ Good to know:
 - Up to 16 pages, shown in the order listed.
 - Text that does not fit scrolls once, however long that takes; **Seconds** applies to text that fits.
 - A page whose text comes out empty is skipped.
-- The clock's own time page, its weekday bar, the display and the brightness are
-  switches and a slider on the device in Home Assistant.
+
+## Clock settings
+
+These are entities on the clock itself. The add-on shows them for convenience; they are
+also on the device page in Home Assistant, so automations can change them.
+
+- **Display**: on/off, brightness, automatic brightness, scroll speed.
+- **Clock**: face (Time, Calendar, Calendar rings, Big, Binary), format, blinking colon, weekday bar.
+- **Own pages**: date, temperature, humidity and battery pages that work without Home Assistant.
+- **Look**: the change between pages (14 kinds or random), an overlay on every page, and
+  warning dots: red at the top left when Wi-Fi is lost, yellow at the bottom left when
+  Home Assistant is.
+- **Night**: between two times the clock dims to its own brightness, optionally showing only the clock.
+- **Now**: previous/next page, mood light (the whole panel in one colour), restart.
+
+Buttons on the clock: left/right step through pages. Middle dismisses a message, or
+holds the current page if there is none; press it twice to switch the display off or on.
 
 ## Status lights
 
@@ -72,20 +104,31 @@ own action:
 ```yaml
 action: esphome.ulanzi_notify
 data:
-  message: Laundry done
+  message: "Laundry [#2ee66b]done"
   icon: "b:washer"
-  color: "#00ff88"
+  color: "#ffffff"
   seconds: 10
   effect: rainbow        # or blink, fade
-  hold: true             # stays until the middle button or esphome.ulanzi_dismiss
+  overlay: snow          # or rain, drizzle, storm, thunder, frost
+  hold: true             # stays until dismissed
+  stack: false           # replace the message showing instead of waiting behind it
+  wakeup: true           # show even while the display is off
   melody: "ding:d=8,o=6,b=180:c,e,g"
 ```
 
-Only `message` is required. `icon` is any built-in icon (`b:bell`, `b:mail`, `b:warning`, …)
-or the number of an icon used on one of your pages.
+Only `message` is required. Messages queue up (8 at most) and show one after another.
+`icon` is any built-in icon (`b:bell`, `b:mail`, `b:warning`, …) or the number of an icon
+used on one of your pages.
 
-Other actions on the clock: `esphome.ulanzi_dismiss` removes a message, and
-`esphome.ulanzi_indicator` (`index` 1 to 3, `color`, `blink`) sets a status light directly.
+Other actions on the clock:
+
+| Action | Does |
+|---|---|
+| `esphome.ulanzi_dismiss` | Removes the message showing; the next one shows |
+| `esphome.ulanzi_dismiss_all` | Removes all messages |
+| `esphome.ulanzi_indicator` | Sets a status light: `index` 1 to 3, `color`, `blink` |
+| `esphome.ulanzi_moodlight` | Whole panel in `color`; empty ends it |
+| `esphome.ulanzi_show` | Jumps to a page: `id` is `clock`, `date`, `temperature`, `humidity`, `battery` or a page id |
 
 ## If nothing shows on the clock
 

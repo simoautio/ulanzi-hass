@@ -36,6 +36,20 @@ FRAMES_PER_CALL = 4  # keeps each action call small
 GRAPH_REFRESH = 300  # seconds
 SEP = "\x1f"  # joins a page's templates so one subscription renders them together
 EFFECTS = ("", "rainbow", "blink", "fade")
+OVERLAYS = ("", "snow", "rain", "drizzle", "storm", "thunder", "frost")
+FX = ("", "plasma", "waves", "checker", "matrix", "stars", "ripple", "radar")  # animated backgrounds
+# The clock's own settings: key -> entity domain. The entity is <domain>.<device>_<key>.
+SETTINGS = {
+    "display": "switch", "brightness": "number", "auto_brightness": "switch", "scroll_speed": "number",
+    "show_clock": "switch", "clock_face": "select", "clock_format": "text", "colon_blink": "switch",
+    "weekday_bar": "switch",
+    "show_date": "switch", "date_format": "text", "show_temperature": "switch", "show_humidity": "switch",
+    "show_battery": "switch",
+    "transition": "select", "overlay": "select", "connection_lights": "switch",
+    "night_mode": "switch", "night_start": "time", "night_end": "time", "night_brightness": "number",
+    "night_clock_only": "switch",
+}
+BUTTONS = ("next_page", "previous_page", "dismiss_message", "restart")
 FALSY = ("", "false", "off", "0", "no", "none", "unknown", "unavailable")
 COLOR = re.compile(r"#[0-9a-f]{6}")
 ICON_ID = re.compile(r"b:[a-z]+|[0-9]{1,8}")
@@ -110,6 +124,9 @@ def clean_config(raw) -> dict:
             raise ValueError("colour must look like #rrggbb")
         return v
 
+    def optional_color(v):
+        return color(v) if v else ""
+
     def text(v, limit=2000):
         return str(v or "")[:limit]
 
@@ -124,9 +141,9 @@ def clean_config(raw) -> dict:
         icon = text(p.get("icon")).strip()
         if icon and not is_template(icon) and not ICON_ID.fullmatch(icon):
             raise ValueError("icon must be a built-in icon, a LaMetric icon number or a template")
-        effect = text(p.get("effect"))
-        if effect not in EFFECTS:
-            raise ValueError("unknown effect")
+        effect, overlay, fx = text(p.get("effect")), text(p.get("overlay")), text(p.get("fx"))
+        if effect not in EFFECTS or overlay not in OVERLAYS or fx not in FX:
+            raise ValueError("unknown effect, overlay or background")
         graph_entity = text(p.get("graph_entity"), 200).strip()
         if graph_entity and not re.fullmatch(r"[a-z0-9_]+\.[a-z0-9_]+", graph_entity):
             raise ValueError("graph entity must look like sensor.name")
@@ -142,6 +159,13 @@ def clean_config(raw) -> dict:
             "effect": effect,
             "graph_entity": graph_entity,
             "graph_hours": number(p.get("graph_hours"), 1, 168, 24, "graph hours"),
+            "graph_line": p.get("graph_line") is True,
+            "overlay": overlay,
+            "fx": fx,
+            "color2": optional_color(p.get("color2")),          # gradient towards this colour
+            "background": optional_color(p.get("background")),
+            "push_icon": p.get("push_icon") is True,
+            "draw": text(p.get("draw")),
         })
     if len({p["id"] for p in pages}) != len(pages):
         raise ValueError("duplicate page id")
@@ -193,6 +217,21 @@ class Hub:
     async def call(self, action: str, **data):
         await self.send(type="call_service", domain="esphome", service=f"{self.device}_{action}", service_data=data)
 
+    async def set_setting(self, key: str, value):
+        domain = SETTINGS[key]
+        target = {"entity_id": f"{domain}.{self.device}_{key}"}
+        if domain == "switch":
+            service, data = ("turn_on" if value else "turn_off"), {}
+        elif domain == "number":
+            service, data = "set_value", {"value": float(value)}
+        elif domain == "select":
+            service, data = "select_option", {"option": str(value)}
+        elif domain == "time":
+            service, data = "set_value", {"time": str(value)}
+        else:
+            service, data = "set_value", {"value": str(value)}
+        await self.ask(type="call_service", domain=domain, service=service, service_data=data, target=target)
+
     async def ask(self, **msg):
         """Send and wait for the answer. Never call from on_message: it would wait on itself."""
         fut = asyncio.get_running_loop().create_future()
@@ -234,19 +273,26 @@ class Hub:
         graph = self.graphs.get(page["id"], "") if page["graph_entity"] else ""
         icon = s.get("icon", "")
         await self.ensure_icon(icon)
+        options = [f"overlay={page['overlay']}" if page["overlay"] else "",
+                   f"fx={page['fx']}" if page["fx"] else "",
+                   f"bg={page['background']}" if page["background"] else "",
+                   f"grad={page['color2']}" if page["color2"] else "",
+                   "line=1" if page["graph_line"] else "", "push=1" if page["push_icon"] else ""]
         await self.call("set_page", id=page["id"], message=s.get("text", ""), icon=icon,
                         color=s.get("color", page["color"]), seconds=page["seconds"],
-                        bar=s.get("bar", -1), graph=graph, effect=page["effect"])
+                        bar=s.get("bar", -1), graph=graph, effect=page["effect"],
+                        options="|".join(o for o in options if o), draw=s.get("draw", ""))
 
     def rendered(self, page: dict, result: str) -> dict:
-        text, icon, color, bar = (part.strip() for part in (result.split(SEP) + [""] * 4)[:4])
+        text, icon, color, bar, draw = (part.strip() for part in (result.split(SEP) + [""] * 5)[:5])
         if not is_template(page["icon"]):
             icon = page["icon"]
         elif not ICON_ID.fullmatch(icon):
             icon = ""
         color = color.lower()
         return {"text": text, "icon": icon, "color": color if COLOR.fullmatch(color) else page["color"],
-                "bar": parse_bar(bar) if page["bar"].strip() else -1}
+                "bar": parse_bar(bar) if page["bar"].strip() else -1,
+                "draw": re.sub(r"[^ -~äöåÄÖÅ°€]", "", draw)[:600]}
 
     async def resync(self):
         # ponytail: every edit re-sends everything; fine at 16 pages, diff if it ever flickers.
@@ -261,7 +307,7 @@ class Hub:
                 self.state[p["id"]] = self.rendered(p, "")
                 await self.push(p)  # fixes the order; template results arrive in any order
                 template = SEP.join([p["template"], p["icon"] if is_template(p["icon"]) else "",
-                                     p["color_template"], p["bar"]])
+                                     p["color_template"], p["bar"], p["draw"]])
                 self.subs[await self.send(type="render_template", template=template, report_errors=True)] = ("page", p)
             for i, ind in enumerate(self.config["indicators"]):
                 self.ind_on[i] = False
@@ -413,20 +459,74 @@ async def post_notify(request):
     body = await request.json()
     icon = str(body.get("icon") or "")
     color = str(body.get("color") or "#ffffff").lower()
-    effect = str(body.get("effect") or "")
-    if (icon and not ICON_ID.fullmatch(icon)) or not COLOR.fullmatch(color) or effect not in EFFECTS:
-        raise web.HTTPBadRequest(text="bad icon, colour or effect")
+    effect, overlay = str(body.get("effect") or ""), str(body.get("overlay") or "")
+    if (icon and not ICON_ID.fullmatch(icon)) or not COLOR.fullmatch(color) or effect not in EFFECTS \
+            or overlay not in OVERLAYS:
+        raise web.HTTPBadRequest(text="bad icon, colour, effect or overlay")
     await hub.ensure_icon(icon)
     await hub.call("notify", message=str(body.get("message") or "")[:500], icon=icon, color=color,
                    seconds=8, melody=str(body.get("melody") or "")[:500], effect=effect,
-                   hold=body.get("hold") is True)
+                   hold=body.get("hold") is True, overlay=overlay, stack=body.get("stack") is not False,
+                   wakeup=body.get("wakeup") is True)
     return web.Response()
 
 
 async def post_dismiss(request):
     hub = request.app["hub"]
     need_ha(hub)
-    await hub.call("dismiss")
+    await hub.call("dismiss_all")
+    return web.Response()
+
+
+async def get_settings(request):
+    """The clock's own settings, read from its entities. A key is missing if its entity is."""
+    hub = request.app["hub"]
+    need_ha(hub)
+    wanted = {f"{domain}.{hub.device}_{key}": key for key, domain in SETTINGS.items()}
+    out = {}
+    for s in await hub.ask(type="get_states"):
+        key = wanted.get(s["entity_id"])
+        if key and s["state"] not in ("unavailable", "unknown"):
+            a = s["attributes"]
+            out[key] = {"value": s["state"], "options": a.get("options"), "min": a.get("min"), "max": a.get("max")}
+    return web.json_response(out)
+
+
+async def post_press(request):
+    """Press one of the clock's buttons (next page, previous page, ...)."""
+    hub = request.app["hub"]
+    need_ha(hub)
+    key = request.match_info["key"]
+    if key not in BUTTONS:
+        raise web.HTTPBadRequest(text="unknown button")
+    try:
+        await hub.ask(type="call_service", domain="button", service="press", service_data={},
+                      target={"entity_id": f"button.{hub.device}_{key}"})
+    except (RuntimeError, asyncio.TimeoutError) as e:
+        raise web.HTTPBadRequest(text=f"Home Assistant refused: {e}")
+    return web.Response()
+
+
+async def post_moodlight(request):
+    hub = request.app["hub"]
+    need_ha(hub)
+    color = str((await request.json()).get("color") or "").lower()
+    if color and not COLOR.fullmatch(color):
+        raise web.HTTPBadRequest(text="colour must look like #rrggbb")
+    await hub.call("moodlight", color=color)
+    return web.Response()
+
+
+async def post_setting(request):
+    hub = request.app["hub"]
+    need_ha(hub)
+    body = await request.json()
+    if body.get("key") not in SETTINGS:
+        raise web.HTTPBadRequest(text="unknown setting")
+    try:
+        await hub.set_setting(body["key"], body.get("value"))
+    except (RuntimeError, ValueError, TypeError, asyncio.TimeoutError) as e:
+        raise web.HTTPBadRequest(text=f"Home Assistant refused: {e}")
     return web.Response()
 
 
@@ -481,6 +581,10 @@ def main():
         web.post("/api/pages/{id}/show", show_page),
         web.post("/api/notify", post_notify),
         web.post("/api/dismiss", post_dismiss),
+        web.get("/api/settings", get_settings),
+        web.post("/api/settings", post_setting),
+        web.post("/api/press/{key}", post_press),
+        web.post("/api/moodlight", post_moodlight),
         web.get("/api/entities", get_entities),
         web.get("/api/icons", get_icons),
         web.get("/api/icon/{id}", get_icon),

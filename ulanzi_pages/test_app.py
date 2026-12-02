@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 from pathlib import Path
@@ -57,6 +58,9 @@ def test_clean_config():
         {"pages": [{"color": "red"}]},
         {"pages": [{"seconds": "soon"}]},
         {"pages": [{"effect": "explode"}]},
+        {"pages": [{"overlay": "lava"}]},
+        {"pages": [{"fx": "lava"}]},
+        {"pages": [{"background": "blue"}]},
         {"pages": [{"graph_entity": "sensor.x; drop"}]},
         {"pages": [{"id": "a"}, {"id": "a"}]},
         {"pages": [{}] * (MAX_PAGES + 1)},
@@ -71,10 +75,12 @@ def test_rendered(tmp_path, monkeypatch):
     hub = Hub("ulanzi")
     page = clean_config({"pages": [{"icon": "{{ x }}", "color": "#111111", "bar": "{{ y }}"}]})["pages"][0]
     assert hub.rendered(page, SEP.join(["21 °C ", "b:sun", "#FF0000", "55.5"])) == \
-        {"text": "21 °C", "icon": "b:sun", "color": "#ff0000", "bar": 56}
+        {"text": "21 °C", "icon": "b:sun", "color": "#ff0000", "bar": 56, "draw": ""}
     # junk from templates falls back to something safe
     assert hub.rendered(page, SEP.join(["x", "<script>", "red", "many"])) == \
-        {"text": "x", "icon": "", "color": "#111111", "bar": -1}
+        {"text": "x", "icon": "", "color": "#111111", "bar": -1, "draw": ""}
+    assert hub.rendered(page, SEP.join(["x", "", "", "", "p,1,1,#ff0000;\x00t,0,0,Hei,#fff"]))["draw"] == \
+        "p,1,1,#ff0000;t,0,0,Hei,#fff"
     fixed = clean_config({"pages": [{"icon": "2355"}]})["pages"][0]
     assert hub.rendered(fixed, "hello")["icon"] == "2355" and hub.rendered(fixed, "hello")["bar"] == -1
 
@@ -83,3 +89,45 @@ def test_font_export():
     font = json.loads(Path(__file__).with_name("font.json").read_text())
     assert all(ch in font for ch in "0123456789:äöåÄÖÅ°%")
     assert font["1"]["a"] > 0 and font["1"]["rows"]
+
+
+class FakeWS:
+    def __init__(self):
+        self.sent = []
+
+    async def send_json(self, msg):
+        self.sent.append(msg)
+
+    def calls(self, action):
+        return [m["service_data"] for m in self.sent if m.get("service") == f"ulanzi_{action}"]
+
+
+def test_sync_end_to_end(tmp_path, monkeypatch):
+    """Config -> resync -> template results -> the action calls the clock gets."""
+    monkeypatch.setattr("app.DATA", tmp_path)
+    (tmp_path / "config.json").write_text(json.dumps({
+        "pages": [{"id": "a", "template": "{{ t }}", "icon": "{{ i }}", "bar": "{{ b }}", "fx": "plasma", "color2": "#0000ff"},
+                  {"id": "off", "template": "x", "enabled": False}],
+        "indicators": [{"template": "{{ on }}", "color": "#00ff00", "blink": True}]}))
+
+    async def run():
+        hub = Hub("ulanzi")
+        hub.ws = ws = FakeWS()
+        await hub.resync()
+        subs = {m["template"]: m["id"] for m in ws.sent if m["type"] == "render_template"}
+        assert len(subs) == 2  # the page and the indicator; the switched-off page is not rendered
+        page_sub = next(i for tpl, i in subs.items() if SEP in tpl)
+        await hub.on_message({"id": page_sub, "type": "event", "event": {"result": SEP.join(["21°", "b:sun", "", "40", ""])}})
+        await hub.on_message({"id": subs["{{ on }}"], "type": "event", "event": {"result": "True"}})
+        await hub.on_message({"id": subs["{{ on }}"], "type": "event", "event": {"result": "off"}})
+        return hub, ws
+
+    hub, ws = asyncio.run(run())
+    assert ws.calls("clear") == [{}]
+    last = ws.calls("set_page")[-1]
+    assert last["message"] == "21°" and last["icon"] == "b:sun" and last["bar"] == 40
+    assert last["options"] == "fx=plasma|grad=#0000ff"
+    assert [c["id"] for c in ws.calls("set_page")] == ["a", "a"]
+    assert {c["id"] for c in ws.calls("set_icon")} == set(BUILTIN)  # every built-in icon, once
+    assert [c["color"] for c in ws.calls("indicator")][-2:] == ["#00ff00", ""]
+    assert hub.ind_on == [False, False, False]

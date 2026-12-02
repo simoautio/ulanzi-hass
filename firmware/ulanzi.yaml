@@ -14,10 +14,8 @@ substitutions:
   max_brightness: "0.6"     # 0..1, LED power at "100 %". Higher gets hot and can brown out on weak USB ports.
   min_brightness: "3"       # %, floor for auto brightness in a dark room
   ldr_full_volts: "1.5"     # LDR voltage that counts as full daylight
-  scroll_ms_per_px: "60"    # lower is faster
-  clock_seconds: "8"
-  clock_format: "%H:%M"
-  transition_ms: "250"      # slide between pages, 0 for none
+  builtin_seconds: "8"      # how long the clock, date, temperature, humidity and battery pages stay
+  transition_ms: "300"      # length of the change between pages
   text_y: "1"               # row of the top of the text; the font is 6 px high plus 1 px below the line
   temperature_offset: "-8"  # °C, the sensor sits inside the warm case. Compare with a real thermometer.
 
@@ -25,6 +23,7 @@ esphome:
   name: ${name}
   friendly_name: ${friendly_name}
   includes:
+    - icons.h
     - pages.h
   on_boot:
     then:
@@ -57,8 +56,10 @@ api:
         bar: {type: int, default: -1}
         graph: {type: string, default: ""}
         effect: {type: string, default: ""}
+        options: {type: string, default: ""}
+        draw: {type: string, default: ""}
       then:
-        - lambda: ulanzi::set_page(id, message, icon, color, seconds, bar, graph, effect);
+        - lambda: ulanzi::set_page(id, message, icon, color, seconds, bar, graph, effect, options, draw);
     - action: remove_page
       variables: {id: string}
       then:
@@ -67,9 +68,13 @@ api:
       then:
         - lambda: ulanzi::clear();
     - action: dismiss
-      description: Remove the message that is showing
+      description: Remove the message that is showing; the next one waiting shows
       then:
         - lambda: ulanzi::dismiss();
+    - action: dismiss_all
+      description: Remove the message that is showing and all that are waiting
+      then:
+        - lambda: ulanzi::dismiss_all();
     # Three small status lights on the right edge: 1 top, 2 middle, 3 bottom.
     - action: indicator
       description: Switch one of the three status lights on the right edge
@@ -79,6 +84,12 @@ api:
         blink: {type: bool, default: false}
       then:
         - lambda: ulanzi::set_indicator(index, color, blink);
+    - action: moodlight
+      description: Light the whole panel in one colour
+      variables:
+        color: {type: string, default: "", description: "#rrggbb, or empty to end it", example: "#ffb060"}
+      then:
+        - lambda: ulanzi::moodlight(color);
     - action: show
       variables: {id: string}
       then:
@@ -94,8 +105,11 @@ api:
         melody: {type: string, default: "", description: RTTTL tune to play, example: "two:d=4,o=6,b=200:c,e"}
         effect: {type: string, default: "", description: "rainbow, blink or fade"}
         hold: {type: bool, default: false, description: Keep it on screen until the middle button is pressed or dismiss is called}
+        overlay: {type: string, default: "", description: "snow, rain, drizzle, storm, thunder or frost behind the text"}
+        stack: {type: bool, default: true, description: "true: wait behind messages already showing. false: replace the one showing"}
+        wakeup: {type: bool, default: false, description: Show it even while the display is switched off}
       then:
-        - lambda: ulanzi::notify(message, icon, color, seconds, effect, hold);
+        - lambda: ulanzi::notify(message, icon, color, seconds, effect, hold, overlay, stack, wakeup);
         - if:
             condition:
               lambda: return !melody.empty();
@@ -169,9 +183,36 @@ display:
       return (y * 32) + (31 - x);
     update_interval: 30ms
     lambda: |-
-      ulanzi::draw(it, id(px_font), id(ha_time).now().is_valid() ? id(ha_time).now() : id(rtc_time).now(),
-                   {id(display_on).state, id(show_clock).state, id(weekday_bar).state, "${clock_format}",
-                    ${clock_seconds}, ${scroll_ms_per_px}, ${text_y}, ${transition_ms}});
+      static const char *const OVERLAYS[] = {"", "snow", "rain", "drizzle", "storm", "thunder", "frost"};
+      auto now = id(ha_time).now().is_valid() ? id(ha_time).now() : id(rtc_time).now();
+      bool night = id(night_mode).state && ulanzi::in_hours(now, id(night_start).hour, id(night_start).minute,
+                                                            id(night_end).hour, id(night_end).minute);
+      float dim = night ? clamp(id(night_brightness).state / std::max(id(brightness).state, 1.0f), 0.0f, 1.0f) : 1.0f;
+      bool lights = id(connection_lights).state;
+      ulanzi::Options o = {
+          id(display_on).state,
+          {id(show_clock).state, id(show_date).state, id(show_temperature).state, id(show_humidity).state,
+           id(show_battery).state},
+          (int) id(clock_face).active_index().value_or(0),
+          id(weekday_bar).state,
+          id(colon_blink).state,
+          night && id(night_clock_only).state,
+          id(clock_format).state.c_str(),
+          id(date_format).state.c_str(),
+          id(temp_sensor).state,
+          id(hum_sensor).state,
+          id(batt_sensor).state,
+          ${builtin_seconds},
+          (int) (1000.0f / std::max(id(scroll_speed).state, 1.0f)),
+          ${text_y},
+          ${transition_ms},
+          (int) id(transition).active_index().value_or(1),
+          OVERLAYS[id(overlay).active_index().value_or(0) % 7],
+          dim,
+          lights && !wifi::global_wifi_component->is_connected(),
+          lights && !api::global_api_server->is_connected(),
+      };
+      ulanzi::draw(it, id(px_font), now, o);
 
 output:
   - platform: ledc
@@ -184,6 +225,30 @@ rtttl:
   output: buzzer
 
 number:
+  - platform: template
+    name: Scroll speed
+    id: scroll_speed
+    icon: mdi:speedometer
+    unit_of_measurement: "px/s"
+    min_value: 5
+    max_value: 60
+    step: 1
+    optimistic: true
+    restore_value: true
+    initial_value: 17
+    entity_category: config
+  - platform: template
+    name: Night brightness
+    id: night_brightness
+    icon: mdi:brightness-3
+    unit_of_measurement: "%"
+    min_value: 1
+    max_value: 100
+    step: 1
+    optimistic: true
+    restore_value: true
+    initial_value: 3
+    entity_category: config
   - platform: template
     name: Brightness
     id: brightness
@@ -200,6 +265,97 @@ number:
           float b = x / 100.0f * ${max_brightness};
           id(matrix_display).get_light()->set_correction(b, b, b);
 
+select:
+  - platform: template
+    name: Transition
+    id: transition
+    icon: mdi:transition
+    # order matches Transition in pages.h
+    options: ["None", "Slide", "Roll", "Fade", "Dim", "Wipe", "Curtain", "Split", "Blinds", "Dissolve", "Blocks",
+              "Ripple", "Diamond", "Rain", "Flash", "Random"]
+    initial_option: "Slide"
+    optimistic: true
+    restore_value: true
+    entity_category: config
+  - platform: template
+    name: Overlay
+    id: overlay
+    icon: mdi:weather-snowy-rainy
+    options: ["None", "Snow", "Rain", "Drizzle", "Storm", "Thunder", "Frost"]   # order matches OVERLAYS in the display lambda
+    initial_option: "None"
+    optimistic: true
+    restore_value: true
+
+  - platform: template
+    name: Clock face
+    id: clock_face
+    icon: mdi:clock-digital
+    options: ["Time", "Calendar", "Calendar rings", "Big", "Binary"]   # order matches Face in pages.h
+    initial_option: "Time"
+    optimistic: true
+    restore_value: true
+    entity_category: config
+
+button:
+  - platform: restart
+    name: Restart
+    entity_category: diagnostic
+  - platform: template
+    name: Next page
+    icon: mdi:skip-next
+    on_press:
+      - lambda: ulanzi::step(1);
+  - platform: template
+    name: Previous page
+    icon: mdi:skip-previous
+    on_press:
+      - lambda: ulanzi::step(-1);
+  - platform: template
+    name: Dismiss message
+    icon: mdi:message-off
+    on_press:
+      - lambda: ulanzi::dismiss();
+
+text:
+  - platform: template
+    name: Date format
+    id: date_format
+    icon: mdi:calendar-edit
+    mode: text
+    max_length: 16
+    initial_value: "%d.%m."   # strftime: %d.%m.%y, %m/%d, %a %d and so on
+    optimistic: true
+    restore_value: true
+    entity_category: config
+  - platform: template
+    name: Clock format
+    id: clock_format
+    icon: mdi:clock-edit-outline
+    mode: text
+    max_length: 16
+    initial_value: "%H:%M"   # strftime: %H:%M:%S, %I:%M, %d.%m. and so on
+    optimistic: true
+    restore_value: true
+    entity_category: config
+
+datetime:
+  - platform: template
+    type: time
+    name: Night start
+    id: night_start
+    initial_value: "22:00:00"
+    optimistic: true
+    restore_value: true
+    entity_category: config
+  - platform: template
+    type: time
+    name: Night end
+    id: night_end
+    initial_value: "07:00:00"
+    optimistic: true
+    restore_value: true
+    entity_category: config
+
 switch:
   - platform: template
     name: Display
@@ -211,6 +367,62 @@ switch:
     name: Weekday bar
     id: weekday_bar
     icon: mdi:calendar-week
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    entity_category: config
+  - platform: template
+    name: Show date
+    id: show_date
+    icon: mdi:calendar
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    entity_category: config
+  - platform: template
+    name: Show temperature
+    id: show_temperature
+    icon: mdi:thermometer
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    entity_category: config
+  - platform: template
+    name: Show humidity
+    id: show_humidity
+    icon: mdi:water-percent
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    entity_category: config
+  - platform: template
+    name: Show battery
+    id: show_battery
+    icon: mdi:battery
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    entity_category: config
+  - platform: template
+    name: Colon blink
+    id: colon_blink
+    icon: mdi:dots-vertical
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    entity_category: config
+  - platform: template
+    name: Connection lights
+    id: connection_lights
+    icon: mdi:lan-disconnect
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    entity_category: config
+  - platform: template
+    name: Night mode
+    id: night_mode
+    icon: mdi:weather-night
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    entity_category: config
+  - platform: template
+    name: Night clock only
+    id: night_clock_only
+    icon: mdi:clock-outline
     optimistic: true
     restore_mode: RESTORE_DEFAULT_ON
     entity_category: config
@@ -238,8 +450,16 @@ binary_sensor:
   - platform: gpio
     name: Middle button
     pin: {number: GPIO27, inverted: true, mode: INPUT_PULLUP}
-    on_press:
-      - lambda: ulanzi::dismiss();
+    on_click:   # short: dismiss a message, or stay on / leave the current page
+      min_length: 30ms
+      max_length: 700ms
+      then:
+        - lambda: ulanzi::middle_button();
+    on_double_click:   # display off / on
+      min_length: 30ms
+      max_length: 400ms
+      then:
+        - switch.toggle: display_on
   - platform: gpio
     name: Right button
     pin: {number: GPIO14, inverted: true, mode: INPUT_PULLUP}
@@ -251,10 +471,12 @@ sensor:
     update_interval: 60s
     temperature:
       name: Temperature
+      id: temp_sensor
       filters:
         - offset: ${temperature_offset}
     humidity:
       name: Humidity
+      id: hum_sensor
   - platform: adc
     name: Light level
     pin: GPIO35
@@ -277,6 +499,7 @@ sensor:
                   id(brightness).make_call().set_value(roundf(target)).perform();
   - platform: adc
     name: Battery
+    id: batt_sensor
     pin: GPIO34
     attenuation: auto
     update_interval: 10s
