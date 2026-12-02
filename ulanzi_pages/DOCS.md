@@ -90,7 +90,9 @@ current solar output, full at the peak you set.
 
 - Price bars, lowest 1 pixel and highest 7, each in its level colour.
 - Hours already gone are dim; the current hour has a white cap.
-- The top row is a sun strip: brighter where more solar production is forecast.
+- The top row is a weather strip: yellow where solar production is forecast (brighter is
+  more), blue for rain, pale for snow, purple for thunder. Rain, snow and thunder come from
+  the weather entity's hourly forecast.
 - Columns stay empty where prices are not published yet.
 
 Level colours: green at or below your "cheap" price, yellow halfway, red at or above your

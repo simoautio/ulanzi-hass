@@ -8,6 +8,10 @@ from datetime import datetime, timedelta, timezone
 W, H = 32, 8
 GREEN, YELLOW, RED, CYAN = (46, 230, 107), (255, 210, 30), (255, 42, 42), (56, 214, 255)
 SUN, WHITE, TRACK = (255, 200, 40), (255, 255, 255), (40, 34, 0)
+RAIN, SNOW, STORM = (42, 127, 255), (200, 225, 255), (192, 92, 255)
+# Weather that gets its own mark on the top row of the "ahead" page
+WET = {"rainy": RAIN, "pouring": RAIN, "snowy-rainy": RAIN, "snowy": SNOW, "hail": SNOW,
+       "lightning": STORM, "lightning-rainy": STORM}
 PAST_DIM = 0.3
 BACK_HOURS = 2  # the "ahead" page starts this long before now, so the trend into now is visible
 
@@ -50,25 +54,31 @@ def scale(value, lo, hi, top):
     return (top + 1) // 2 if hi <= lo else 1 + round((value - lo) / (hi - lo) * (top - 1))
 
 
+def utc_hour(t: datetime) -> datetime:
+    return t.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+
+
 def timeline(now: datetime, today: list[float], tomorrow: list[float], solar: dict[datetime, float],
-             cols: int = W, back: int = BACK_HOURS) -> list[tuple[float | None, float | None]]:
-    """(price, solar) for `cols` hours starting `back` hours before now. None where there is no data.
+             weather: dict[datetime, str] | None = None, cols: int = W,
+             back: int = BACK_HOURS) -> list[tuple[float | None, float | None, str | None]]:
+    """(price, solar, weather condition) for `cols` hours starting `back` hours before now. None where unknown.
 
     today/tomorrow start at local midnight. solar is keyed by time; values in the same hour are averaged.
+    weather is keyed by utc_hour().
     """
     hour = now.replace(minute=0, second=0, microsecond=0)
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
     prices = hourly(today) + ([None] * (24 - len(hourly(today))) + hourly(tomorrow) if tomorrow else [])
     sums: dict[datetime, list[float]] = {}
     for t, watts in solar.items():
-        sums.setdefault(t.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0), []).append(watts)
+        sums.setdefault(utc_hour(t), []).append(watts)
     slots = []
     for i in range(cols):
         t = hour + timedelta(hours=i - back)
         idx = round((t.replace(tzinfo=None) - midnight.replace(tzinfo=None)).total_seconds() / 3600)
         price = prices[idx] if 0 <= idx < len(prices) else None
-        s = sums.get(t.astimezone(timezone.utc))
-        slots.append((price, sum(s) / len(s) if s else None))
+        s = sums.get(utc_hour(t))
+        slots.append((price, sum(s) / len(s) if s else None, (weather or {}).get(utc_hour(t))))
     return slots
 
 
@@ -126,15 +136,18 @@ def format_price(price: float | None, font: dict, room: int) -> str:
 
 
 def render_ahead(slots, low: float, high: float, back: int = BACK_HOURS) -> Picture:
-    """Row 0: sun strip, brighter with more solar forecast. Rows 1-7: price bars, coloured by level.
+    """Row 0: weather strip. Yellow, brighter with more solar forecast; blue for rain, pale for snow,
+    purple for thunder. Rows 1-7: price bars, coloured by level.
     Hours already gone are dim; the current hour has a white cap."""
     pic = Picture()
-    prices = [p for p, _ in slots if p is not None]
+    prices = [p for p, _, _ in slots if p is not None]
     lo, hi = (min(prices), max(prices)) if prices else (0, 0)
-    peak = max((s for _, s in slots if s), default=0)
-    for x, (price, solar) in enumerate(slots):
+    peak = max((s for _, s, _ in slots if s), default=0)
+    for x, (price, solar, condition) in enumerate(slots):
         fade = PAST_DIM if x < back else 1.0
-        if solar and peak > 0 and solar / peak > 0.03:
+        if condition in WET:
+            pic.put(x, 0, dim(WET[condition], fade))
+        elif solar and peak > 0 and solar / peak > 0.03:
             pic.put(x, 0, dim(SUN, fade * (0.15 + 0.85 * solar / peak)))
         if price is None:
             continue
@@ -173,4 +186,5 @@ def sample(view: str, font: dict, icon_hex: str) -> Picture:
     solar.update({t + timedelta(days=1): w * 0.5 for t, w in list(solar.items())})
     if view == "energy_now":
         return render_now(today[9], today[9:17], 0.55, icon_hex, 5, 15, font)
-    return render_ahead(timeline(now, today, [p * 0.7 for p in today], solar), 5, 15)
+    weather = {utc_hour(now.replace(hour=h, minute=0)): "rainy" for h in (15, 16, 17)}
+    return render_ahead(timeline(now, today, [p * 0.7 for p in today], solar, weather), 5, 15)

@@ -251,6 +251,7 @@ class Hub:
         self.graphs: dict[str, str] = {}  # page id -> heights
         self.energy = {"today": [], "tomorrow": [], "pv": None, "weather": "", "night": False}  # rendered templates
         self.solar: dict[datetime, float] = {}  # forecast from the Energy dashboard
+        self.weather_hours: dict[datetime, str] = {}  # hourly weather forecast: utc hour -> condition
         self.tz = datetime.now().astimezone().tzinfo
         self.subs: dict[int, tuple] = {}  # subscription id -> ("page", page) or ("ind", index)
         self.pending: dict[int, asyncio.Future] = {}
@@ -332,10 +333,12 @@ class Hub:
         now = datetime.now(self.tz)
         price = energy.current_price(now, d["today"])
         if page["kind"] == "energy_ahead":
-            slots = energy.timeline(now, d["today"], d["tomorrow"], self.solar if cfg["solar_forecast"] else {})
+            slots = energy.timeline(now, d["today"], d["tomorrow"], self.solar if cfg["solar_forecast"] else {},
+                                    self.weather_hours)
             pic = energy.render_ahead(slots, cfg["low"], cfg["high"])
-            known = sum(1 for p, _ in slots if p is not None)
-            summary = f"{known} hours of prices" + (", with solar forecast" if any(s for _, s in slots) else "")
+            known = sum(1 for p, _, _ in slots if p is not None)
+            summary = f"{known} hours of prices" + (", with solar forecast" if any(s for _, s, _ in slots) else "") + \
+                      (", with weather forecast" if any(c for _, _, c in slots) else "")
         else:
             hours = energy.hourly(d["today"]) + energy.hourly(d["tomorrow"])
             icon = energy.WEATHER_ICONS.get(d["weather"], "b:moon" if d["night"] else "b:sun" if d["weather"] == "" else "b:cloud")
@@ -506,6 +509,18 @@ class Hub:
             except Exception as e:  # no Energy dashboard, or no forecast configured in it
                 log.info("no solar forecast from the Energy dashboard: %s", e)
                 self.solar = {}
+        weather = self.config["energy"]["weather"]
+        self.weather_hours = {}
+        if weather:
+            try:
+                answer = await self.ask(type="call_service", domain="weather", service="get_forecasts",
+                                        service_data={"type": "hourly"}, target={"entity_id": weather},
+                                        return_response=True)
+                hours = ((answer or {}).get("response") or {}).get(weather, {}).get("forecast") or []
+                self.weather_hours = {energy.utc_hour(datetime.fromisoformat(h["datetime"])): h.get("condition")
+                                      for h in hours if h.get("datetime")}
+            except Exception as e:  # not every weather integration has hourly forecasts
+                log.info("no hourly forecast from %s: %s", weather, e)
         await self.push_energy()  # also moves the pictures on as the hour changes
 
     # --- graphs ---
@@ -564,7 +579,8 @@ def view(hub: Hub) -> web.Response:
         "indicators": [{**ind, "on": hub.ind_on[i]} for i, ind in enumerate(hub.config["indicators"])],
         "energy": hub.config["energy"],
         "energy_data": {"prices": len(hub.energy["today"]), "prices_tomorrow": len(hub.energy["tomorrow"]),
-                        "pv": hub.energy["pv"], "weather": hub.energy["weather"], "solar_hours": len(hub.solar)},
+                        "pv": hub.energy["pv"], "weather": hub.energy["weather"], "solar_hours": len(hub.solar),
+                        "weather_hours": len(hub.weather_hours)},
     })
 
 

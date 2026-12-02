@@ -495,7 +495,7 @@ function render() {
             el("label", {}, el("input", { type: "checkbox", checked: p.enabled, onchange: e => { p.enabled = e.target.checked; touch(); render(); } }), "On")),
           el("div", { className: "hint", style: "margin:0" }, p.kind === "energy_now"
             ? "Weather icon, the price right now in its level colour, the next 8 hours as small bars, and solar output along the bottom."
-            : "32 hours from 2 hours ago. Price bars in their level colour; hours gone are dim, the current hour has a white cap. Top row: brighter where more sun is forecast."),
+            : "32 hours from 2 hours ago. Price bars in their level colour; hours gone are dim, the current hour has a white cap. Top row: yellow where sun is forecast (brighter is more), blue for rain, pale for snow, purple for thunder."),
           el("div", { className: "row" },
             el("label", {}, "Seconds", el("input", { type: "number", className: "num", min: 1, max: 600, value: p.seconds, oninput: e => { p.seconds = +e.target.value; touch(); } })),
             el("span", { className: "spacer" }),
@@ -616,7 +616,7 @@ function renderEnergy() {
   const pv = tpl("pv_power", "{{ states('sensor.pv_power') }}");
   const read = [`${d.prices || 0} prices today`, `${d.prices_tomorrow || 0} tomorrow`,
     d.pv == null ? "no solar output" : `solar ${Math.round(d.pv)} W`, d.weather ? `weather ${d.weather}` : "no weather",
-    `${d.solar_hours || 0} forecast points`].join(" · ");
+    `${d.solar_hours || 0} solar forecast points`, `${d.weather_hours || 0} weather forecast hours`].join(" · ");
   $("energy").replaceChildren(el("div", { className: "fields" },
     field("Prices today (template giving a list of numbers)", tpl("prices_today", "{{ state_attr('sensor.nordpool', 'today') }}")),
     field("Prices tomorrow (optional; empty list until they are published)", tpl("prices_tomorrow", "{{ state_attr('sensor.nordpool', 'tomorrow') }}")),

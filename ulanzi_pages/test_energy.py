@@ -38,22 +38,24 @@ def test_timeline_lines_up_hours():
              datetime(2026, 12, 2, 7, 30, tzinfo=timezone.utc): 700.0}
     slots = energy.timeline(now, today, tomorrow, solar)
     assert len(slots) == W
-    assert [p for p, _ in slots[:4]] == [7, 8, 9, 10]      # starts two hours back; slot 2 is the current hour
+    assert [p for p, _, _ in slots[:4]] == [7, 8, 9, 10]      # starts two hours back; slot 2 is the current hour
     assert slots[2][1] == 600 and slots[3][1] is None       # the two half-hour values of 09:00, averaged
     assert slots[16][0] == 23 and slots[17][0] == 100       # midnight: tomorrow's list takes over
-    assert energy.timeline(now, today, [], {})[17] == (None, None)  # tomorrow not published yet
+    assert energy.timeline(now, today, [], {})[17] == (None, None, None)  # tomorrow not published yet
 
 
 def test_render_ahead():
     now = datetime(2026, 12, 2, 9, 40, tzinfo=HELSINKI)
     prices = [2.0] * 9 + [20.0] + [2.0] * 14  # only the current hour is expensive
     solar = {now.replace(hour=12, minute=0): 1000.0}
-    pic = energy.render_ahead(energy.timeline(now, prices, [], solar), 5, 15)
+    weather = {energy.utc_hour(now.replace(hour=14)): "rainy", energy.utc_hour(now.replace(hour=12)): "sunny"}
+    pic = energy.render_ahead(energy.timeline(now, prices, [], solar, weather), 5, 15)
     col = lambda x: [pic.px[y * W + x] for y in range(8)]
     assert col(2)[1] == WHITE and col(2)[7] == RED          # current hour: full height, white cap
     assert col(3)[7] == GREEN and col(3)[6] == (0, 0, 0)    # cheap hour: one pixel
     assert col(0)[7] == energy.dim(GREEN, energy.PAST_DIM)  # past hour, dimmed
     assert col(5)[0] == SUN and col(4)[0] == (0, 0, 0)      # sun strip at 12:00 only
+    assert col(7)[0] == energy.RAIN                         # rain forecast at 14:00 marks the strip
     assert col(20) == [(0, 0, 0)] * 8                       # no data after midnight
     assert len(pic.command()) == len("b,0,0,32,8,") + 32 * 8 * 6
 
