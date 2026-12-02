@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ulanzi Pages</title>
+<style>
+  :root { color-scheme: light dark; font: 15px/1.4 system-ui, sans-serif; }
+  body { max-width: 60rem; margin: 0 auto; padding: 1rem; }
+  h1 { font-size: 1.3rem; margin: 0 0 .2rem; }
+  #state { opacity: .7; margin: 0 0 1rem; }
+  .page { border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: 8px;
+          padding: .7rem; margin-bottom: .7rem; display: grid; gap: .5rem; }
+  .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+  label { display: flex; gap: .3rem; align-items: center; }
+  input, button { font: inherit; padding: .3rem .5rem; }
+  input.template { flex: 1 1 20rem; font-family: ui-monospace, monospace; }
+  input.entity { flex: 1 1 14rem; }
+  input.num { width: 5rem; }
+  img.icon { width: 32px; height: 32px; image-rendering: pixelated; background: #000; }
+  .value { font-family: ui-monospace, monospace; }
+  .error { color: #d33; }
+  .spacer { flex: 1; }
+  #msg { margin-left: .5rem; }
+</style>
+</head>
+<body>
+<h1>Ulanzi Pages</h1>
+<p id="state">Loading…</p>
+<div id="pages"></div>
+<div class="row">
+  <button id="add">Add page</button>
+  <button id="save">Save and send to clock</button>
+  <span id="msg" role="status"></span>
+</div>
+<p>
+  The text is a Home Assistant template. Pick an entity to fill one in, or write your own.
+  A page whose text comes out empty is skipped, so
+  <code>{{ 'Laundry done' if is_state('sensor.washer', 'done') }}</code> only shows when true.
+  Icons are <a href="https://developer.lametric.com/icons" target="_blank" rel="noopener">LaMetric icon</a> numbers.
+</p>
+<datalist id="entities"></datalist>
+
+<script>
+// Relative URLs only: the page is served under HA's ingress path.
+const ICON_URL = "https://developer.lametric.com/content/apps/icon_thumbs/";
+let pages = [], maxPages = 16;
+const $ = id => document.getElementById(id);
+
+function el(tag, props = {}, ...children) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...children);
+  return e;
+}
+
+async function api(method, path, body) {
+  const r = await fetch(path, { method, headers: body ? { "Content-Type": "application/json" } : {},
+                               body: body && JSON.stringify(body) });
+  if (!r.ok) throw new Error(await r.text() || r.statusText);
+  return r.headers.get("Content-Type")?.includes("json") ? r.json() : null;
+}
+
+function statusText(p) {
+  if (p.error) return "Error: " + p.error;
+  if (p.value === undefined) return "";
+  return p.value === "" ? "(empty, skipped)" : "Now: " + p.value;
+}
+
+function render() {
+  $("pages").replaceChildren(...pages.map((p, i) => {
+    const icon = el("img", { className: "icon", alt: "", hidden: !p.icon, src: p.icon ? ICON_URL + p.icon : "" });
+    const template = el("input", { className: "template", value: p.template, placeholder: "{{ states('sensor.x', with_unit=True) }}",
+      ariaLabel: "Template", oninput: e => p.template = e.target.value });
+    const move = d => { pages.splice(i + d, 0, pages.splice(i, 1)[0]); render(); };
+    return el("div", { className: "page" },
+      el("div", { className: "row" },
+        el("input", { className: "entity", placeholder: "Pick an entity…", ariaLabel: "Entity", onchange: e => {
+          if (!e.target.value) return;
+          p.template = template.value = `{{ states('${e.target.value}', with_unit=True) }}`;
+          e.target.value = "";
+        } }, ),
+        template),
+      el("div", { className: "row" },
+        icon,
+        el("label", {}, "Icon", el("input", { className: "num", inputMode: "numeric", value: p.icon, oninput: e => {
+          p.icon = e.target.value.trim();
+          icon.hidden = !/^\d+$/.test(p.icon);
+          if (!icon.hidden) icon.src = ICON_URL + p.icon;
+        } })),
+        el("label", {}, "Colour", el("input", { type: "color", value: p.color, oninput: e => p.color = e.target.value })),
+        el("label", {}, "Seconds", el("input", { className: "num", type: "number", min: 1, max: 600, value: p.seconds,
+          oninput: e => p.seconds = +e.target.value })),
+        el("span", { className: "spacer" }),
+        el("button", { textContent: "↑", ariaLabel: "Move up", disabled: i === 0, onclick: () => move(-1) }),
+        el("button", { textContent: "↓", ariaLabel: "Move down", disabled: i === pages.length - 1, onclick: () => move(1) }),
+        el("button", { textContent: "Show now", disabled: !p.id, onclick: () => api("POST", `api/pages/${p.id}/show`).catch(fail) }),
+        el("button", { textContent: "Delete", onclick: () => { pages.splice(i, 1); render(); } })),
+      el("div", { className: "value" + (p.error ? " error" : ""), textContent: statusText(p) }));
+  }));
+  $("add").disabled = pages.length >= maxPages;
+}
+
+function header(d) {
+  maxPages = d.max_pages;
+  $("state").textContent = `Clock: ${d.device} · ` + (d.connected ? "connected to Home Assistant" : "not connected to Home Assistant");
+}
+
+const fail = e => { $("msg").textContent = e.message; $("msg").className = "error"; };
+
+async function load() {
+  const d = await api("GET", "api/pages");
+  header(d);
+  pages = d.pages;
+  render();
+}
+
+$("add").onclick = () => { pages.push({ id: "", template: "", icon: "", color: "#ffffff", seconds: 5 }); render(); };
+
+$("save").onclick = async () => {
+  try {
+    const d = await api("PUT", "api/pages", pages.map(({ id, template, icon, color, seconds }) => ({ id, template, icon, color, seconds })));
+    header(d);
+    pages = d.pages;
+    render();
+    $("msg").textContent = "Saved";
+    $("msg").className = "";
+    setTimeout(load, 1500);  // rendered values arrive a moment after saving
+  } catch (e) { fail(e); }
+};
+
+// Refresh the "Now:" lines without touching what is being edited.
+setInterval(async () => {
+  try {
+    const d = await api("GET", "api/pages");
+    header(d);
+    const byId = Object.fromEntries(d.pages.map(p => [p.id, p]));
+    document.querySelectorAll(".page").forEach((row, i) => {
+      const s = byId[pages[i]?.id];
+      if (!s) return;
+      pages[i].value = s.value; pages[i].error = s.error;
+      const v = row.querySelector(".value");
+      v.textContent = statusText(s);
+      v.className = "value" + (s.error ? " error" : "");
+    });
+  } catch { /* shown on next successful poll */ }
+}, 5000);
+
+load().catch(fail);
+api("GET", "api/entities").then(list =>
+  $("entities").replaceChildren(...list.map(e => el("option", { value: e.id, label: e.name })))
+).catch(() => {});
+document.addEventListener("focusin", e => { if (e.target.classList?.contains("entity")) e.target.setAttribute("list", "entities"); });
+</script>
+</body>
+</html>
