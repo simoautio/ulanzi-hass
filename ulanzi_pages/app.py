@@ -208,7 +208,7 @@ def clean_config(raw) -> dict:
     for i in range(3):
         ind = raw_inds[i] if isinstance(raw_inds, list) and i < len(raw_inds) and isinstance(raw_inds[i], dict) else {}
         indicators.append({"template": text(ind.get("template")), "color": color(ind.get("color") or "#ff0000"),
-                           "blink": ind.get("blink") is True})
+                           "blink": ind.get("blink") is True, "fade": ind.get("fade") is True})
     def decimal(v, default, what):
         try:
             return float(default if v in (None, "") else v)
@@ -413,7 +413,7 @@ class Hub:
                 self.subs[await self.send(type="render_template", template=template, report_errors=True)] = ("page", p)
             for i, ind in enumerate(self.config["indicators"]):
                 self.ind_on[i] = False
-                await self.call("indicator", index=i + 1, color="", blink=False)
+                await self.call("indicator", index=i + 1, color="", blink=False, fade=False)
                 if ind["template"].strip():
                     self.subs[await self.send(type="render_template", template=ind["template"],
                                               report_errors=True)] = ("ind", i)
@@ -449,7 +449,8 @@ class Hub:
             ind = self.config["indicators"][target]
             on = "error" not in m["event"] and str(m["event"].get("result", "")).strip().lower() not in FALSY
             self.ind_on[target] = on
-            await self.call("indicator", index=target + 1, color=ind["color"] if on else "", blink=ind["blink"])
+            await self.call("indicator", index=target + 1, color=ind["color"] if on else "", blink=ind["blink"],
+                            fade=ind["fade"])
         elif m["type"] == "event":  # the clock asked for its pages (it rebooted)
             await self.resync()
         elif m["type"] == "result":

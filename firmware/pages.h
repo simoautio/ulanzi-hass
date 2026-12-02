@@ -89,6 +89,7 @@ struct Page {
   bool has_grad = false, line = false, push = false;
   // messages only
   bool hold = false, wakeup = false;
+  std::string name;  // lets this one message be dismissed wherever it is in the queue
 };
 
 struct Icon {
@@ -97,7 +98,7 @@ struct Icon {
 };
 
 struct Indicator {
-  bool on = false, blink = false;
+  bool on = false, blink = false, fade = false;
   Color color;
 };
 
@@ -417,9 +418,11 @@ inline void show(const std::string &id) {
 // Messages queue up and show in turn. stack=false replaces the one showing instead.
 // A held one stays until dismissed. wakeup shows it even while the display is off.
 inline void notify(const std::string &text, const std::string &icon, const std::string &color, int seconds,
-                   const std::string &effect, bool hold, const std::string &overlay, bool stack, bool wakeup) {
+                   const std::string &effect, bool hold, const std::string &overlay, bool stack, bool wakeup,
+                   const std::string &name) {
   auto &s = st();
   Page p = make_page("", text, icon, color, to_ms(seconds, 8), -1, "", effect, "", "");
+  p.name = name;
   p.overlay = overlay;
   p.hold = hold;
   p.wakeup = wakeup;
@@ -443,6 +446,24 @@ inline void dismiss() {
   s.prev = s.current;  // no transition after a message
 }
 
+// Removes the messages with this name, showing or waiting. An empty name: the one showing.
+inline void dismiss_named(const std::string &name) {
+  auto &s = st();
+  if (name.empty() || (!s.notes.empty() && s.notes.front().name == name)) {
+    dismiss();
+    if (name.empty())
+      return;
+  }
+  for (size_t i = s.notes.size(); i-- > 0;) {
+    if (s.notes[i].name == name) {
+      if (i == 0)
+        dismiss();
+      else
+        s.notes.erase(s.notes.begin() + i);
+    }
+  }
+}
+
 inline void dismiss_all() {
   st().notes.clear();
   dismiss();
@@ -458,13 +479,14 @@ inline void middle_button() {
 }
 
 // index 1..3: top right, middle right, bottom right. An empty colour or "off" switches it off.
-inline void set_indicator(int index, const std::string &color, bool blink) {
+inline void set_indicator(int index, const std::string &color, bool blink, bool fade) {
   if (index < 1 || index > 3)
     return;
   Indicator &ind = st().indicators[index - 1];
   ind.on = !color.empty() && color != "off";
   ind.color = parse_color(color);
   ind.blink = blink;
+  ind.fade = fade;
 }
 
 // The whole panel in one colour. An empty colour or "off" ends it.
@@ -966,8 +988,9 @@ inline void draw(esphome::display::Display &out, esphome::display::BaseFont *fon
   for (int i = 0; i < 3; i++) {
     const Indicator &ind = s.indicators[i];
     if (ind.on && !(ind.blink && (ms / 500) % 2)) {
+      float level = (o.dim < 1 ? o.dim : 1) * (ind.fade ? fabsf((ms % 2000) / 1000.0f - 1) : 1);
       for (auto &d : DOTS[i])
-        out.draw_pixel_at(d[0], d[1], o.dim < 1 ? dim(ind.color, o.dim) : ind.color);
+        out.draw_pixel_at(d[0], d[1], dim(ind.color, level));
     }
   }
   float pulse = fabsf((ms % 2000) / 1000.0f - 1) * (o.dim < 1 ? o.dim : 1);

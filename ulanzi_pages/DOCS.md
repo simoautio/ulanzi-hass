@@ -173,9 +173,9 @@ Other actions on the clock:
 
 | Action | Does |
 |---|---|
-| `esphome.ulanzi_dismiss` | Removes the message showing; the next one shows |
+| `esphome.ulanzi_dismiss` | Removes the message showing; with `name`, the messages sent with that `name` |
 | `esphome.ulanzi_dismiss_all` | Removes all messages |
-| `esphome.ulanzi_indicator` | Sets a status light: `index` 1 to 3, `color`, `blink` |
+| `esphome.ulanzi_indicator` | Sets a status light: `index` 1 to 3, `color`, `blink`, `fade` |
 | `esphome.ulanzi_moodlight` | Whole panel in `color`; empty ends it |
 | `esphome.ulanzi_show` | Jumps to a page: `id` is `clock`, `date`, `temperature`, `humidity`, `battery` or a page id |
 

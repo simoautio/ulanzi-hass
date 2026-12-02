@@ -68,9 +68,11 @@ api:
       then:
         - lambda: ulanzi::clear();
     - action: dismiss
-      description: Remove the message that is showing; the next one waiting shows
+      description: Remove the message that is showing, or the messages with a name; the next one waiting shows
+      variables:
+        name: {type: string, default: "", description: Empty for the message that is showing}
       then:
-        - lambda: ulanzi::dismiss();
+        - lambda: ulanzi::dismiss_named(name);
     - action: dismiss_all
       description: Remove the message that is showing and all that are waiting
       then:
@@ -82,8 +84,9 @@ api:
         index: {type: int, description: "1 top, 2 middle, 3 bottom", example: "1"}
         color: {type: string, default: "", description: "#rrggbb, or empty to switch it off", example: "#ff0000"}
         blink: {type: bool, default: false}
+        fade: {type: bool, default: false, description: Slowly pulse instead of staying steady}
       then:
-        - lambda: ulanzi::set_indicator(index, color, blink);
+        - lambda: ulanzi::set_indicator(index, color, blink, fade);
     - action: moodlight
       description: Light the whole panel in one colour
       variables:
@@ -108,8 +111,9 @@ api:
         overlay: {type: string, default: "", description: "snow, rain, drizzle, storm, thunder or frost behind the text"}
         stack: {type: bool, default: true, description: "true: wait behind messages already showing. false: replace the one showing"}
         wakeup: {type: bool, default: false, description: Show it even while the display is switched off}
+        name: {type: string, default: "", description: "A name of your choice, to dismiss just this message later", example: washer}
       then:
-        - lambda: ulanzi::notify(message, icon, color, seconds, effect, hold, overlay, stack, wakeup);
+        - lambda: ulanzi::notify(message, icon, color, seconds, effect, hold, overlay, stack, wakeup, name);
         - if:
             condition:
               lambda: return !melody.empty();

@@ -402,7 +402,8 @@ function drawPage(buf, p, elapsed, store = {}) {
 const DOTS = [[[31, 0], [30, 0], [31, 1]], [[31, 3], [31, 4]], [[31, 7], [30, 7], [31, 6]]];
 function drawIndicators(buf, t) {
   cfg.indicators.forEach((ind, i) => {
-    if (ind.on && !(ind.blink && Math.floor(t / 500) % 2)) DOTS[i].forEach(([x, y]) => put(buf, x, y, rgb(ind.color)));
+    const f = ind.fade ? Math.abs((t % 2000) / 1000 - 1) : 1;
+    if (ind.on && !(ind.blink && Math.floor(t / 500) % 2)) DOTS[i].forEach(([x, y]) => put(buf, x, y, rgb(ind.color).map(v => Math.round(v * f))));
   });
 }
 function show(canvas, buf) {
@@ -650,7 +651,8 @@ function renderIndicators() {
       placeholder: ["{{ is_state('binary_sensor.front_door', 'on') }}", "{{ states('sensor.unread_mail') | int(0) > 0 }}", "{{ is_state('alarm_control_panel.home', 'armed_away') }}"][i],
       oninput: e => { ind.template = e.target.value; touch(); } }),
     el("input", { type: "color", value: ind.color, ariaLabel: "Colour", oninput: e => { ind.color = e.target.value; touch(); } }),
-    el("label", {}, el("input", { type: "checkbox", checked: ind.blink, onchange: e => { ind.blink = e.target.checked; touch(); } }), "Blink"))));
+    el("label", {}, el("input", { type: "checkbox", checked: ind.blink, onchange: e => { ind.blink = e.target.checked; touch(); } }), "Blink"),
+    el("label", {}, el("input", { type: "checkbox", checked: ind.fade, onchange: e => { ind.fade = e.target.checked; touch(); } }), "Pulse"))));
 }
 
 // ---------- message ----------
