@@ -209,6 +209,21 @@ def clean_config(raw) -> dict:
         ind = raw_inds[i] if isinstance(raw_inds, list) and i < len(raw_inds) and isinstance(raw_inds[i], dict) else {}
         indicators.append({"template": text(ind.get("template")), "color": color(ind.get("color") or "#ff0000"),
                            "blink": ind.get("blink") is True, "fade": ind.get("fade") is True})
+    def ui(v):
+        """What the page's simple editor remembers about its choices. Opaque to the server."""
+        if not isinstance(v, dict):
+            return {}
+        try:
+            return v if len(json.dumps(v)) <= 3000 else {}
+        except (TypeError, ValueError):
+            return {}
+
+    for page, source in zip(pages, raw_pages):
+        page["ui"] = ui(source.get("ui"))
+    for i, ind in enumerate(indicators):
+        source = raw_inds[i] if isinstance(raw_inds, list) and i < len(raw_inds) and isinstance(raw_inds[i], dict) else {}
+        ind["ui"] = ui(source.get("ui"))
+
     def decimal(v, default, what):
         try:
             return float(default if v in (None, "") else v)
@@ -229,6 +244,7 @@ def clean_config(raw) -> dict:
         "pv_peak": max(1.0, decimal(e.get("pv_peak"), 5000, "solar peak")),
         "solar_forecast": e.get("solar_forecast", True) is not False,  # from the Energy dashboard
         "weather": weather,
+        "ui": ui(e.get("ui")),
     }
     return {"pages": pages, "indicators": indicators, "energy": energy_cfg}
 
@@ -696,9 +712,17 @@ async def get_entities(request):
     hub = request.app["hub"]
     need_ha(hub)
     states = await hub.ask(type="get_states")
-    return web.json_response(sorted(
-        ({"id": s["entity_id"], "name": s["attributes"].get("friendly_name", "")} for s in states),
-        key=lambda e: e["id"]))
+    def brief(s):
+        a = s["attributes"]
+        out = {"id": s["entity_id"], "name": a.get("friendly_name") or s["entity_id"], "state": str(s["state"])[:40],
+               "unit": a.get("unit_of_measurement") or "", "kind": a.get("device_class") or ""}
+        if isinstance(a.get("today"), list) and a["today"]:
+            out["prices"] = True  # looks like a price sensor with today's list
+        if s["entity_id"].startswith("weather."):
+            out["temperature"] = a.get("temperature")
+        return out
+
+    return web.json_response(sorted((brief(s) for s in states), key=lambda e: e["name"].lower()))
 
 
 async def get_energy_sample(request):
@@ -742,6 +766,7 @@ def main():
     app.cleanup_ctx.append(hub_ctx)
     app.add_routes([
         web.get("/", lambda r: web.FileResponse(HERE / "index.html")),
+        web.get("/draw.js", lambda r: web.FileResponse(HERE / "draw.js")),
         web.get("/api/font", lambda r: web.FileResponse(HERE / "font.json")),
         web.get("/api/config", get_config),
         web.put("/api/config", put_config),
