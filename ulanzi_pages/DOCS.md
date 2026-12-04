@@ -54,14 +54,18 @@ The **Electricity** tab sets up two ready-made pages:
   cheap, red is expensive, the white tip is now. The top row is yellow when sun is
   expected, blue for rain, pale for snow and purple for thunder.
 
-Go through the four steps: pick the sensor that has your price, set what counts as cheap
-and expensive, and optionally pick your solar power sensor and your weather. **Is it
-working?** at the bottom shows what Home Assistant gave, with a tick for each part.
+Your prices are found automatically; step 1 shows which sensor was found and the price
+right now. Then set what counts as cheap and expensive, and optionally pick your solar
+power sensor and your weather. **Is it working?** at the bottom shows what Home Assistant
+gave, with a tick for each part.
 
-The price sensor needs to carry today's prices as a list (an attribute called `today`,
-and `tomorrow` for the next day), as the Nord Pool integration from HACS does. If yours
-works differently, tick "I want to write the price templates myself" and enter templates
-that give a plain list of numbers starting at midnight, hourly or every 15 minutes.
+Prices are found on any sensor that carries a list of prices (the Nord Pool integration
+from HACS, ENTSO-e, Energi Data Service and others), and from Home Assistant's built-in
+Nord Pool integration. They are shown in cents (or öre) per kWh whatever unit the sensor
+uses. Under "Wrong sensor, or the price lacks tax?" you can pick another sensor or add
+tax; the built-in Nord Pool integration gives prices without tax. If nothing is found,
+tick "I want to write the price templates myself" and enter templates that give a plain
+list of numbers starting at midnight, hourly or every 15 minutes.
 
 The solar forecast comes from Home Assistant's Energy dashboard, if one is set up there.
 

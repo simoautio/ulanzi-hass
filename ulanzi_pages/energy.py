@@ -3,6 +3,7 @@
 Pure functions: numbers in, pixels out. The clock gets the picture as a
 `b,0,0,32,8,<hex>` drawing command, and the add-on's preview shows the same pixels.
 """
+import re
 from datetime import datetime, timedelta, timezone
 
 W, H = 32, 8
@@ -40,13 +41,12 @@ def price_color(price: float, low: float, high: float):
     return mix(GREEN, YELLOW, t * 2) if t < 0.5 else mix(YELLOW, RED, t * 2 - 1)
 
 
-def hourly(values: list[float]) -> list[float]:
-    """A day's prices as one value per hour. 96 quarter-hour values become 24 hourly means."""
-    n = len(values)
-    if n > 25 and n % 24 == 0:
-        per = n // 24
-        return [sum(values[i:i + per]) / per for i in range(0, n, per)]
-    return list(values)
+def hourly(series) -> dict[datetime, float]:
+    """(start, price) points -> mean price per hour, keyed by utc_hour(). Quarter-hour prices are averaged."""
+    sums: dict[datetime, list[float]] = {}
+    for t, price in series:
+        sums.setdefault(utc_hour(t), []).append(price)
+    return {t: sum(v) / len(v) for t, v in sums.items()}
 
 
 def scale(value, lo, hi, top):
@@ -58,36 +58,113 @@ def utc_hour(t: datetime) -> datetime:
     return t.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
 
 
-def timeline(now: datetime, today: list[float], tomorrow: list[float], solar: dict[datetime, float],
+def timeline(now: datetime, prices: dict[datetime, float], solar: dict[datetime, float],
              weather: dict[datetime, str] | None = None, cols: int = W,
              back: int = BACK_HOURS) -> list[tuple[float | None, float | None, str | None]]:
     """(price, solar, weather condition) for `cols` hours starting `back` hours before now. None where unknown.
 
-    today/tomorrow start at local midnight. solar is keyed by time; values in the same hour are averaged.
-    weather is keyed by utc_hour().
+    prices and weather are keyed by utc_hour(). solar is keyed by time; values in the same hour are averaged.
     """
-    hour = now.replace(minute=0, second=0, microsecond=0)
-    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    prices = hourly(today) + ([None] * (24 - len(hourly(today))) + hourly(tomorrow) if tomorrow else [])
-    sums: dict[datetime, list[float]] = {}
-    for t, watts in solar.items():
-        sums.setdefault(utc_hour(t), []).append(watts)
-    slots = []
-    for i in range(cols):
-        t = hour + timedelta(hours=i - back)
-        idx = round((t.replace(tzinfo=None) - midnight.replace(tzinfo=None)).total_seconds() / 3600)
-        price = prices[idx] if 0 <= idx < len(prices) else None
-        s = sums.get(utc_hour(t))
-        slots.append((price, sum(s) / len(s) if s else None, (weather or {}).get(utc_hour(t))))
-    return slots
+    sun = hourly(solar.items())
+    hours = [utc_hour(now) + timedelta(hours=i - back) for i in range(cols)]
+    return [(prices.get(t), sun.get(t), (weather or {}).get(t)) for t in hours]
 
 
-def current_price(now: datetime, today: list[float]) -> float | None:
-    """The price in force right now; today's list may be hourly or finer."""
-    if not today:
+def current_price(now: datetime, series) -> float | None:
+    """The price in force right now: the latest point that has started, unless it is over an hour old."""
+    started = [(t, p) for t, p in series if t <= now]
+    if not started or now - started[-1][0] >= timedelta(hours=1):
         return None
-    seconds = now.hour * 3600 + now.minute * 60 + now.second
-    return today[min(len(today) - 1, seconds * len(today) // 86400)]
+    return started[-1][1]
+
+
+# --- finding the prices in whatever Home Assistant has ---
+
+TIME_KEYS = ("start", "time", "datetime", "hour", "from", "startsat", "start_time", "timestamp", "date")
+PRICE_KEYS = ("value", "price", "total", "price_ct_per_kwh")
+NOT_PRICES = TIME_KEYS + ("end", "to", "end_time", "level")
+PRICE_WORDS = re.compile(r"price|hinta|spot|nord_?pool|p[oö]rssi|tibber|entso|tariff", re.I)
+
+
+def is_number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def when(v, tz) -> datetime | None:
+    try:
+        t = datetime.fromisoformat(str(v))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=tz)
+
+
+def timed(items, tz) -> dict[datetime, float]:
+    """[{"start": "2026-12-04T00:00+02:00", "value": 4.2}, ...] in any of its spellings -> {start: price}."""
+    out = {}
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            return {}
+        low = {str(k).lower(): v for k, v in item.items()}
+        t = next((t for t in (when(low[k], tz) for k in TIME_KEYS if k in low) if t), None)
+        price = next((low[k] for k in PRICE_KEYS if is_number(low.get(k))),
+                     next((v for k, v in low.items() if is_number(v) and k not in NOT_PRICES), None))
+        if t and price is not None:
+            out[t] = float(price)
+    return out
+
+
+def from_lists(midnight: datetime, *days) -> list[tuple[datetime, float]]:
+    """Plain lists of numbers, one per day starting at local `midnight`: 24 hourly values, 96 quarters, ..."""
+    out = []
+    for d, values in enumerate(days):
+        if not isinstance(values, list) or not values or not all(is_number(v) for v in values):
+            continue  # tomorrow's list is empty or full of None until the prices are out
+        start = (midnight + timedelta(days=d)).astimezone(timezone.utc)  # 23 and 25 hour days come out right
+        step = timedelta(hours=1) / max(1, round(len(values) / 24))
+        out += [(start + i * step, float(v)) for i, v in enumerate(values)]
+    return out
+
+
+def price_series(attrs: dict, midnight: datetime) -> list[tuple[datetime, float]]:
+    """Every price a sensor carries in its attributes, oldest first. Lists with times win over bare lists."""
+    points = {}
+    for value in attrs.values():
+        if isinstance(value, list) and len(value) >= 12:
+            points.update(timed(value, midnight.tzinfo))
+    return sorted(points.items()) or from_lists(midnight, attrs.get("today"), attrs.get("tomorrow"))
+
+
+def unit_factor(unit: str) -> float:
+    """What to multiply by to get cents (or öre, pence) per kWh. 1 when the unit says nothing."""
+    u = (unit or "").lower().replace(" ", "")
+    if "/kwh" not in u and "/mwh" not in u:
+        return 1
+    minor = re.match(r"(c|ct|cent|cents|snt|sent|öre|ore|øre|p|¢)/", u)
+    return (1 if minor else 100) / (1000 if "/mwh" in u else 1)
+
+
+def best_prices(states: list[dict], now: datetime):
+    """(state, series in cents) of the sensor that looks most like a price list, or None.
+
+    ponytail: picks by shape (a list of 12+ prices on a sensor priced per kWh or named like a price),
+    not by integration. A new integration with another shape needs a line in timed() or its own fetch.
+    """
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    best = None
+    for s in states:
+        a = s.get("attributes") or {}
+        unit = str(a.get("unit_of_measurement") or "")
+        if not s["entity_id"].startswith("sensor."):
+            continue
+        if not re.search(r"/[kM]Wh", unit) and not PRICE_WORDS.search(s["entity_id"] + str(a.get("friendly_name"))):
+            continue
+        series = price_series(a, midnight)
+        if len(series) < 12:
+            continue
+        score = (current_price(now, series) is not None, len(series))
+        if best is None or score > best[0]:
+            best = (score, s, [(t, p * unit_factor(unit)) for t, p in series])
+    return best and best[1:]
 
 
 class Picture:
@@ -184,7 +261,8 @@ def sample(view: str, font: dict, icon_hex: str) -> Picture:
     now = datetime(2026, 6, 1, 9, 30, tzinfo=timezone.utc)
     solar = {now.replace(hour=h, minute=0): max(0, 3000 - abs(h - 13) * 600) for h in range(24)}
     solar.update({t + timedelta(days=1): w * 0.5 for t, w in list(solar.items())})
+    prices = hourly(from_lists(now.replace(hour=0, minute=0), today, [p * 0.7 for p in today]))
     if view == "energy_now":
         return render_now(today[9], today[9:17], 0.55, icon_hex, 5, 15, font)
     weather = {utc_hour(now.replace(hour=h, minute=0)): "rainy" for h in (15, 16, 17)}
-    return render_ahead(timeline(now, today, [p * 0.7 for p in today], solar, weather), 5, 15)
+    return render_ahead(timeline(now, prices, solar, weather), 5, 15)

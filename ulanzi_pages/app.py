@@ -12,7 +12,7 @@ import os
 import re
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
 
@@ -230,14 +230,21 @@ def clean_config(raw) -> dict:
         except (TypeError, ValueError):
             raise ValueError(f"{what} must be a number") from None
 
+    def entity(v):
+        v = text(v, 200).strip()
+        if v and not re.fullmatch(r"sensor\.[a-z0-9_]+", v):
+            raise ValueError("the price sensor must be a sensor entity, like sensor.nordpool")
+        return v
+
     e = raw.get("energy") if isinstance(raw.get("energy"), dict) else {}
     weather = text(e.get("weather"), 200).strip()
     if weather and not re.fullmatch(r"weather\.[a-z0-9_]+", weather):
         raise ValueError("weather must be a weather entity, like weather.home")
     energy_cfg = {
-        "prices_today": text(e.get("prices_today")),        # template: list of today's prices from midnight
+        "price_entity": entity(e.get("price_entity")),      # "" = find the price sensor automatically
+        "prices_today": text(e.get("prices_today")),        # template: list of today's prices from midnight; turns the finding off
         "prices_tomorrow": text(e.get("prices_tomorrow")),  # template: the same for tomorrow, may be empty
-        "multiply": decimal(e.get("multiply"), 1, "multiply"),  # e.g. 100 for EUR/kWh -> c/kWh
+        "multiply": decimal(e.get("multiply"), 1, "multiply"),  # on top of the unit conversion, e.g. 1.255 to add tax
         "low": decimal(e.get("low"), 5, "cheap price"),
         "high": decimal(e.get("high"), 15, "expensive price"),
         "pv_power": text(e.get("pv_power")),                # template: solar output now, in W
@@ -265,7 +272,9 @@ class Hub:
         self.state: dict[str, dict] = {}  # page id -> what was last rendered, maybe with "error"
         self.ind_on = [False, False, False]
         self.graphs: dict[str, str] = {}  # page id -> heights
-        self.energy = {"today": [], "tomorrow": [], "pv": None, "weather": "", "night": False}  # rendered templates
+        self.energy = {"pv": None, "weather": "", "night": False}  # rendered templates
+        self.prices: list[tuple[datetime, float]] = []  # (start, price in cents), oldest first
+        self.price_source = ""  # where they came from, in words
         self.solar: dict[datetime, float] = {}  # forecast from the Energy dashboard
         self.weather_hours: dict[datetime, str] = {}  # hourly weather forecast: utc hour -> condition
         self.tz = datetime.now().astimezone().tzinfo
@@ -347,21 +356,20 @@ class Hub:
         """(drawing command, one-line summary) for an energy page, from what is known right now."""
         cfg, d = self.config["energy"], self.energy
         now = datetime.now(self.tz)
-        price = energy.current_price(now, d["today"])
+        price, hours = energy.current_price(now, self.prices), energy.hourly(self.prices)
         if page["kind"] == "energy_ahead":
-            slots = energy.timeline(now, d["today"], d["tomorrow"], self.solar if cfg["solar_forecast"] else {},
-                                    self.weather_hours)
+            slots = energy.timeline(now, hours, self.solar if cfg["solar_forecast"] else {}, self.weather_hours)
             pic = energy.render_ahead(slots, cfg["low"], cfg["high"])
             known = sum(1 for p, _, _ in slots if p is not None)
             summary = f"{known} hours of prices" + (", with solar forecast" if any(s for _, s, _ in slots) else "") + \
                       (", with weather forecast" if any(c for _, _, c in slots) else "")
         else:
-            hours = energy.hourly(d["today"]) + energy.hourly(d["tomorrow"])
+            ahead = [hours[t] for t in (energy.utc_hour(now) + timedelta(hours=h) for h in range(8)) if t in hours]
             icon = energy.WEATHER_ICONS.get(d["weather"], "b:moon" if d["night"] else "b:sun" if d["weather"] == "" else "b:cloud")
             if d["night"] and icon == "b:sun":
                 icon = "b:moon"
             ratio = None if d["pv"] is None else d["pv"] / cfg["pv_peak"]
-            pic = energy.render_now(price, hours[now.hour:now.hour + 8], ratio, BUILTIN[icon], cfg["low"], cfg["high"], FONT)
+            pic = energy.render_now(price, ahead, ratio, BUILTIN[icon], cfg["low"], cfg["high"], FONT)
             summary = ("no price yet" if price is None else f"price now {price:.1f}") + \
                       ("" if d["pv"] is None else f", solar {d['pv']:.0f} W")
         return pic.command(), summary
@@ -456,9 +464,12 @@ class Hub:
                                                    (str(m["event"].get("result", "")).split(SEP) + [""] * 5)[:5])
             k = self.config["energy"]["multiply"]
             pv_numbers = parse_numbers(pv)
-            self.energy = {"today": [v * k for v in parse_numbers(today, 200)],
-                           "tomorrow": [v * k for v in parse_numbers(tomorrow, 200)],
-                           "pv": pv_numbers[0] if pv_numbers else None, "weather": weather.lower(),
+            if self.config["energy"]["prices_today"].strip():
+                midnight = datetime.now(self.tz).replace(hour=0, minute=0, second=0, microsecond=0)
+                self.prices = energy.from_lists(midnight, [v * k for v in parse_numbers(today, 200)],
+                                                [v * k for v in parse_numbers(tomorrow, 200)])
+                self.price_source = "your own templates"
+            self.energy = {"pv": pv_numbers[0] if pv_numbers else None, "weather": weather.lower(),
                            "night": night.lower() == "true"}
             await self.push_energy()
         elif m["type"] == "event" and kind == "ind":
@@ -511,13 +522,18 @@ class Hub:
                 await self.push(p)
 
     async def refresh_energy(self):
-        """Time zone and solar forecast need a question to HA, so they are fetched here, not in on_message."""
-        if not any(p["kind"] for p in self.pages):
-            return
+        """Time zone, prices and forecasts need a question to HA, so they are fetched here, not in on_message."""
         try:
             self.tz = ZoneInfo((await self.ask(type="get_config"))["time_zone"])
         except Exception as e:
             log.warning("time zone: %s", e)
+        if not self.config["energy"]["prices_today"].strip():
+            try:
+                await self.find_prices()
+            except Exception as e:
+                log.warning("electricity prices: %s", e)
+        if not any(p["kind"] for p in self.pages):
+            return
         if self.config["energy"]["solar_forecast"]:
             try:
                 forecast = await self.ask(type="energy/solar_forecast") or {}
@@ -539,6 +555,45 @@ class Hub:
             except Exception as e:  # not every weather integration has hourly forecasts
                 log.info("no hourly forecast from %s: %s", weather, e)
         await self.push_energy()  # also moves the pictures on as the hour changes
+
+    async def find_prices(self):
+        """Prices without any setup: the chosen sensor, else whichever sensor carries a price list,
+        else the built-in Nord Pool integration, which only hands its prices out through an action.
+        ponytail: asked again every GRAPH_REFRESH seconds; subscribe to the sensor if 5 minutes is too slow."""
+        cfg, now = self.config["energy"], datetime.now(self.tz)
+        states = await self.ask(type="get_states")
+        chosen = [s for s in states if s["entity_id"] == cfg["price_entity"]]
+        found = energy.best_prices(chosen, now)
+        if not found:  # nothing chosen, or the chosen sensor carries no list
+            auto = energy.best_prices(states, now)
+            if chosen or not auto or energy.current_price(now, auto[1]) is None:
+                found = await self.nordpool_prices(now)
+            found = found or auto
+        self.price_source, series = (found[0], found[1]) if found else ("", [])
+        if isinstance(self.price_source, dict):
+            self.price_source = self.price_source["attributes"].get("friendly_name") or self.price_source["entity_id"]
+        self.prices = [(t, p * cfg["multiply"]) for t, p in series]
+
+    async def nordpool_prices(self, now: datetime):
+        """("Nord Pool", series in cents) from Home Assistant's own Nord Pool integration, or None."""
+        try:
+            entries = await self.ask(type="config_entries/get", domain="nordpool")
+        except Exception:
+            return None
+        points = {}
+        for entry in (entries or [])[:1]:
+            for day in (now.date(), now.date() + timedelta(days=1)):
+                try:
+                    answer = await self.ask(type="call_service", domain="nordpool", service="get_prices_for_date",
+                                            service_data={"config_entry": entry["entry_id"], "date": day.isoformat()},
+                                            return_response=True)
+                except Exception as e:  # tomorrow is refused until the prices are out
+                    log.info("Nord Pool %s: %s", day, e)
+                    continue
+                for area in list(((answer or {}).get("response") or {}).values())[:1]:
+                    points.update(energy.timed(area, self.tz))
+        # the action answers in currency per MWh, without tax
+        return ("Nord Pool", [(t, p / 10) for t, p in sorted(points.items())]) if points else None
 
     # --- graphs ---
 
@@ -588,6 +643,10 @@ def view(hub: Hub) -> web.Response:
         if p["graph_entity"]:
             state["graph"] = hub.graphs.get(p["id"], "")
         pages.append({**p, "state": state})
+    now, days = datetime.now(hub.tz), {}
+    today = now.date()
+    for t, _ in hub.prices:
+        days[t.astimezone(hub.tz).date()] = days.get(t.astimezone(hub.tz).date(), 0) + 1
     return web.json_response({
         "device": hub.device,
         "connected": hub.ws is not None,
@@ -595,7 +654,8 @@ def view(hub: Hub) -> web.Response:
         "pages": pages,
         "indicators": [{**ind, "on": hub.ind_on[i]} for i, ind in enumerate(hub.config["indicators"])],
         "energy": hub.config["energy"],
-        "energy_data": {"prices": len(hub.energy["today"]), "prices_tomorrow": len(hub.energy["tomorrow"]),
+        "energy_data": {"prices": days.get(today, 0), "prices_tomorrow": days.get(today + timedelta(days=1), 0),
+                        "source": hub.price_source, "price_now": energy.current_price(now, hub.prices),
                         "pv": hub.energy["pv"], "weather": hub.energy["weather"], "solar_hours": len(hub.solar),
                         "weather_hours": len(hub.weather_hours)},
     })
@@ -712,12 +772,14 @@ async def get_entities(request):
     hub = request.app["hub"]
     need_ha(hub)
     states = await hub.ask(type="get_states")
+    midnight = datetime.now(hub.tz).replace(hour=0, minute=0, second=0, microsecond=0)
+
     def brief(s):
         a = s["attributes"]
         out = {"id": s["entity_id"], "name": a.get("friendly_name") or s["entity_id"], "state": str(s["state"])[:40],
                "unit": a.get("unit_of_measurement") or "", "kind": a.get("device_class") or ""}
-        if isinstance(a.get("today"), list) and a["today"]:
-            out["prices"] = True  # looks like a price sensor with today's list
+        if len(energy.price_series(a, midnight)) >= 12:
+            out["prices"] = True  # carries a list of prices
         if s["entity_id"].startswith("weather."):
             out["temperature"] = a.get("temperature")
         return out

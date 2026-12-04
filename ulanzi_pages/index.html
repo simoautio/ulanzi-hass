@@ -395,13 +395,13 @@ const KINDS = {
     title: "Electricity price now", about: "Price in traffic-light colours, solar power and weather",
     start: () => ({}), name: () => "Electricity price now", ready: () => true, energy: true,
     form: () => [el("p", {}, "Shows the weather, the price right now in green, yellow or red, the next 8 hours as small bars, and a yellow line for how much your solar panels give."),
-      el("p", { className: "hint" }, "Tell it where your prices come from on the Energy tab.")],
+      el("p", { className: "hint" }, "Your prices are found automatically. The Electricity tab shows what was found.")],
   },
   energy_ahead: {
     title: "Electricity price ahead", about: "The coming day and a half: when is it cheap, when is it sunny",
     start: () => ({}), name: () => "Electricity price ahead", ready: () => true, energy: true,
     form: () => [el("p", {}, "One bar per hour, from two hours ago to tomorrow. Green is cheap, red is expensive, the white tip is now. The top row is yellow when sun is expected and blue when rain is."),
-      el("p", { className: "hint" }, "Tell it where your prices come from on the Energy tab.")],
+      el("p", { className: "hint" }, "Your prices are found automatically. The Electricity tab shows what was found.")],
   },
   custom: {
     title: "Advanced", about: "Write your own Home Assistant template, bar chart or drawing",
@@ -471,7 +471,7 @@ function summary(p) {
   const kind = kindOf(p), K = KINDS[kind], s = p.state || {};
   if (!p.enabled) return ["Switched off"];
   if (s.error) return ["Something is wrong: " + s.error, true];
-  if (K.energy) return [s.draw ? s.text : "Example picture. Set up the Energy tab to see your own."];
+  if (K.energy) return [s.draw ? s.text : "Example picture. No prices found yet; see the Electricity tab."];
   if (kind === "graph") return [`Last ${PERIODS.find(x => x[0] === +p.ui.hours)?.[1] || p.ui.hours + " hours"}`];
   const v = look(p);
   if (!v.text && !v.graph && !v.draw) return [p.ui?.when?.entity ? "Hidden right now, its condition is not met" : "Nothing to show right now, so the clock skips it"];
@@ -609,7 +609,7 @@ function edit(original, isNew) {
         build(p);
         if (isNew) cfg.pages.push(p); else Object.assign(original, p);
         dlg.close(); renderPages(); save();
-        if (K.energy && !cfg.energy.prices_today) showTab("energy");
+        if (K.energy && !cfg.energy_data?.source) showTab("energy");
       } }),
       problem, el("span", { className: "spacer" }),
       !isNew && el("button", { className: "danger", textContent: "Remove", onclick: () => { cfg.pages.splice(cfg.pages.indexOf(original), 1); dlg.close(); renderPages(); save(); } })));
@@ -617,20 +617,20 @@ function edit(original, isNew) {
 }
 
 // ---------- Energy tab ----------
+let energyStatus = () => {};
 function renderEnergy() {
   const e = cfg.energy, u = e.ui ||= {}, d = cfg.energy_data || {};
   if (u.own === undefined) u.own = !!e.prices_today && !u.price;  // set up by hand in an earlier version
   const apply = () => {  // choices -> the templates the server reads
     if (!u.own) {
-      const id = q(u.price || "");
-      e.prices_today = u.price ? `{{ state_attr('${id}', 'today') }}` : "";
-      e.prices_tomorrow = u.price ? `{{ state_attr('${id}', 'tomorrow') if state_attr('${id}', 'tomorrow_valid') != false else [] }}` : "";
-      e.multiply = u.cents ? 100 : 1;
+      e.price_entity = u.price || ""; e.prices_today = e.prices_tomorrow = "";  // the server finds and converts the prices
+      e.multiply = 1 + (parseFloat(u.tax) || 0) / 100;
     }
     const pv = entity(u.pv);
     if (u.pv) e.pv_power = `{{ states('${q(u.pv)}') | float(0)${pv?.unit === "kW" ? " * 1000" : ""} }}`;
     save(600);
   };
+  if (!u.own && e.prices_today) apply();  // 0.6.0 wrote templates for the chosen sensor; the server reads it directly now
   const has = kind => cfg.pages.some(p => p.kind === kind);
   const addPage = kind => { cfg.pages.push({ ...blank(), kind, seconds: 8, ui: { type: kind } }); save(); renderEnergy(); renderPages(); };
   const example = kind => el("div", { className: "card", style: "flex:1 1 17rem;margin:0" },
@@ -642,12 +642,21 @@ function renderEnergy() {
     field("Today's prices (a template that gives a list of numbers starting at midnight)", el("textarea", { value: e.prices_today, spellcheck: false, oninput: ev => { e.prices_today = ev.target.value; save(900); } })),
     field("Tomorrow's prices (optional)", el("textarea", { value: e.prices_tomorrow, spellcheck: false, oninput: ev => { e.prices_tomorrow = ev.target.value; save(900); } })),
     field("Multiply prices by", el("input", { type: "number", className: "short", step: "any", value: e.multiply, oninput: ev => { e.multiply = ev.target.value; save(900); } })));
-  const pickBox = el("div", { hidden: !!u.own },
-    field("Which sensor has your electricity price?", entityPicker(u.price, id => {
-      u.price = id; const en = entity(id); u.cents = /(EUR|€|SEK|NOK|DKK)\/kWh/i.test(en?.unit || ""); apply(); renderEnergy(); },
-      { first: en => !!en.prices, filter: en => en.id.startsWith("sensor."), placeholder: "Search, e.g. nordpool or price…" })),
-    u.price && !entity(u.price)?.prices ? el("p", { className: "hint" }, "This sensor does not seem to carry a list of today's prices. If nothing shows up below, your price integration works differently; tell the maker of this add-on which one you use.") : null,
-    check("The sensor gives euros per kWh; show cents instead", u.cents, v => { u.cents = v; apply(); }));
+  const found = el("div", { className: "ticks", style: "margin-bottom:.7rem" });
+  energyStatus = () => {
+    const d = cfg.energy_data || {};
+    found.replaceChildren(d.source
+      ? tick(true, `Found your prices: ${d.source}` + (d.price_now != null ? `. Right now ${(+d.price_now).toFixed(2)} c/kWh.` : ". No price for this hour yet."))
+      : tick(false, "No electricity prices found in Home Assistant yet. Install a price integration such as Nord Pool, then come back; nothing needs setting up here."));
+  };
+  energyStatus();
+  const pickBox = el("div", { hidden: !!u.own }, found,
+    el("details", {}, el("summary", {}, "Wrong sensor, or the price lacks tax?"),
+      field("Use this sensor instead (leave empty to find it automatically)", entityPicker(u.price, id => { u.price = id; apply(); },
+        { first: en => !!en.prices, filter: en => en.id.startsWith("sensor."), placeholder: "Found automatically" })),
+      el("div", { className: "row" }, el("label", {}, "Add tax"),
+        el("input", { type: "number", className: "short", step: "any", min: 0, value: u.tax || 0, ariaLabel: "Tax in percent", oninput: ev => { u.tax = ev.target.value; apply(); } }), el("label", {}, "%")),
+      el("p", { className: "hint" }, "Prices are shown in cents (or öre) per kWh whatever unit the sensor uses.")));
   $("tab-energy").replaceChildren(
     el("p", { className: "muted" }, "Two ready-made pages for electricity price, solar power and weather."),
     el("div", { className: "row", style: "align-items:stretch;margin-bottom:.8rem" }, example("energy_now"), example("energy_ahead")),
@@ -669,14 +678,14 @@ function renderEnergy() {
     el("div", { className: "card" }, el("h3", {}, "4. Weather (optional)"),
       field("Which weather should the icon follow?", entityPicker(e.weather, id => { e.weather = id; save(); renderEnergy(); }, { filter: en => en.id.startsWith("weather.") }))),
     el("div", { className: "card" }, el("h3", {}, "Is it working?"),
-      cfg.pages.some(p => p.kind) ? el("div", { className: "ticks" },
+      el("div", { className: "ticks" },
         tick(d.prices > 0, d.prices > 0 ? `Today's prices found (${d.prices} values)` : "No prices for today yet"),
         tick(d.prices_tomorrow > 0, d.prices_tomorrow > 0 ? "Tomorrow's prices found" : "Tomorrow's prices are not out yet (usually early afternoon)"),
         tick(d.pv != null, d.pv != null ? `Solar panels give ${Math.round(d.pv)} W right now` : "No solar sensor chosen"),
         tick(d.solar_hours > 0, d.solar_hours > 0 ? "Solar forecast found" : "No solar forecast (set one up in Home Assistant's Energy dashboard)"),
         tick(!!d.weather, d.weather ? `Weather: ${d.weather}` : "No weather chosen"),
-        tick(d.weather_hours > 0, d.weather_hours > 0 ? "Hourly weather forecast found" : "No hourly weather forecast"))
-        : el("p", { className: "muted", style: "margin:0" }, "Add one of the two pages above first; then this shows what Home Assistant gave us.")));
+        tick(d.weather_hours > 0, d.weather_hours > 0 ? "Hourly weather forecast found" : "No hourly weather forecast"),
+        cfg.pages.some(p => p.kind) ? null : el("p", { className: "hint" }, "Solar and weather are read once one of the two pages above is on your clock."))));
 }
 
 // ---------- Clock tab ----------
@@ -845,7 +854,7 @@ setInterval(async () => {  // fresh values, without touching what is being edite
     const byId = Object.fromEntries(d.pages.map(p => [p.id, p.state]));
     cfg.pages.forEach(p => { if (p.id && byId[p.id]) p.state = byId[p.id]; });
     d.indicators.forEach((ind, i) => { if (cfg.indicators[i]) cfg.indicators[i].on = ind.on; });
-    cfg.energy_data = d.energy_data;
+    cfg.energy_data = d.energy_data; energyStatus();
     if (!$("tab-pages").hidden && !document.querySelector("dialog[open]")) {
       document.querySelectorAll("#pages .what span").forEach((span, i) => { const [line, bad] = summary(cfg.pages[i] || blank()); span.textContent = line; span.className = bad ? "error" : ""; });
     }
